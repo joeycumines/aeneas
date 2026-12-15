@@ -18,13 +18,28 @@ let extract_pure_string (fmt : F.formatter) (s : string) : unit =
 
 let extract_str (_span : Meta.span) (fmt : F.formatter) ~(inside : bool)
     (s : string) : unit =
-  (* We need to convert the string to a str (the conversion inserts a static check
-     that the string is not too long) *)
-  if inside then F.pp_print_string fmt "(";
-  F.pp_print_string fmt "toStr";
-  F.pp_print_space fmt ();
-  extract_pure_string fmt s;
-  if inside then F.pp_print_string fmt ")"
+  if !Config.lean_bounded then (
+    (* Byte offsets into &str (notably in fmt code) are UTF-8 offsets.
+       Printing OCaml string escapes as Lean escapes would change the bytes. *)
+    F.pp_open_hovbox fmt 2;
+    F.pp_print_string fmt "(Str.ofBytes [";
+    String.iteri
+      (fun i c ->
+        if i > 0 then (
+          F.pp_print_string fmt ",";
+          F.pp_print_space fmt ());
+        F.pp_print_int fmt (Char.code c))
+      s;
+    F.pp_print_string fmt "])";
+    F.pp_close_box fmt ())
+  else (
+    (* We need to convert the string to a str (the conversion inserts a static check
+       that the string is not too long) *)
+    if inside then F.pp_print_string fmt "(";
+    F.pp_print_string fmt "toStr";
+    F.pp_print_space fmt ();
+    extract_pure_string fmt s;
+    if inside then F.pp_print_string fmt ")")
 
 (** Format a constant value.
 
@@ -37,6 +52,15 @@ let extract_str (_span : Meta.span) (fmt : F.formatter) ~(inside : bool)
 let extract_literal (span : Meta.span) (fmt : F.formatter) ~(is_pattern : bool)
     ~(inside : bool) (cv : literal) : unit =
   match cv with
+  | VScalar sv when !Config.lean_bounded ->
+      let ty = Scalars.get_ty sv in
+      let n = Z.to_string (Scalars.get_val sv) in
+      if is_pattern then
+        let ctor =
+          if Scalars.integer_type_is_signed ty then "IScalar" else "UScalar"
+        in
+        F.fprintf fmt "(%s.mk (%s) _)" ctor n
+      else F.fprintf fmt "(⟨%s, by decide⟩ : Std.%s)" n (int_name ty)
   | VScalar sv -> (
       match backend () with
       | FStar -> F.pp_print_string fmt (Z.to_string (Scalars.get_val sv))
@@ -1142,7 +1166,9 @@ let extract_type_decl_struct_body (ctx : extraction_ctx) (fmt : F.formatter)
       | Coq | FStar | HOL4 -> F.pp_open_hvbox fmt 0
       | Lean -> F.pp_open_vbox fmt 0);
       (* Print the fields *)
+      let field_binders = ref ctx.field_binders in
       let print_field (field_id : FieldId.id) (f : field) : unit =
+        let ctx = { ctx with field_binders = !field_binders } in
         let field_name =
           ctx_get_field def.item_meta.span (TAdtId def.def_id) field_id ctx
         in
@@ -1154,6 +1180,13 @@ let extract_type_decl_struct_body (ctx : extraction_ctx) (fmt : F.formatter)
         F.pp_print_space fmt ();
         extract_ty def.item_meta.span ctx fmt type_decl_group ~inside:false
           f.field_ty;
+        if backend () = Lean then
+          field_binders :=
+            Collections.StringSet.add
+              (ctx_get_raw (Some def.item_meta.span)
+                 (FieldId (TAdtId def.def_id, field_id))
+                 ctx)
+              !field_binders;
         if backend () <> Lean then F.pp_print_string fmt ";";
         (* Close the box for the field *)
         F.pp_close_box fmt ()
@@ -1553,14 +1586,19 @@ let extract_type_decl_gen (ctx : extraction_ctx) (fmt : F.formatter)
          in
          (* Check if the discriminant values are exactly 0, 1, etc. or if the user
             provided custom values. *)
+         let attr =
+           if !Config.lean_bounded then
+             "bounded_discriminant " ^ String.capitalize_ascii discr_ty
+           else "discriminant " ^ discr_ty
+         in
          if
            List.for_all
              (fun b -> b)
              (List.mapi (fun i (v : variant) -> v.discriminant = i) variants)
-         then [ "discriminant " ^ discr_ty ]
+         then [ attr ]
          else
            [
-             "discriminant " ^ discr_ty ^ " ["
+             attr ^ " ["
              ^ String.concat ","
                  (List.map
                     (fun (v : variant) -> string_of_int v.discriminant)

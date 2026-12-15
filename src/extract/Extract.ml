@@ -765,8 +765,20 @@ and extract_App (span : Meta.span) (ctx : extraction_ctx) (fmt : F.formatter)
           TAdt (TBuiltin TArray, { types = [ ty ]; _ }) ) ->
           extract_array_or_slice span ctx fmt ~inside ~is_array:false ty args
       | AdtCons adt_cons_id, _ ->
+          (* A nullary constructor gives Lean no information about its type
+             parameters. After symbolic expansion a call like [x.is_some()]
+             can become [is_some none], whose result is only a Bool. *)
+          let ascribe =
+            !Config.lean_bounded && args = [] && qualif.generics.types <> []
+          in
+          if ascribe then F.pp_print_string fmt "(";
           extract_adt_cons span ctx fmt ~inside ~inside_do adt_cons_id
-            qualif.generics args
+            qualif.generics args;
+          if ascribe then (
+            F.pp_print_string fmt " : ";
+            extract_ty span ctx fmt TypeDeclId.TreeSet.empty ~inside:false
+              out_ty;
+            F.pp_print_string fmt ")")
       | Proj proj, _ ->
           extract_field_projector span ctx fmt ~inside ~inside_do app proj
             qualif.generics args out_ty
@@ -2113,7 +2125,7 @@ let extract_fun_decl_gen (ctx : extraction_ctx) (fmt : F.formatter)
   F.pp_open_hvbox fmt 0;
   (* Extract the attributes *)
   let rust_attributes =
-    if backend () = Lean then
+    if backend () = Lean && not !Config.lean_bounded then
       match def.loop_id with
       | None -> []
       | Some (_, false) -> [ "rust_loop" ]

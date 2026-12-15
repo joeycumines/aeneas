@@ -1,5 +1,5 @@
 module
-public import Lean
+public import Aeneas.Data.Discriminant.Generate
 public meta import Aeneas.Std.Scalar.Core
 public import Aeneas.Std.Scalar.Notations
 public meta import Mathlib.Data.List.Monad
@@ -10,19 +10,7 @@ namespace Aeneas
 open Lean Elab Term Meta
 open Lean.Parser.Term Command
 
-namespace Std
-
-/-- This typeclass models the discriminant reads which sometimes happen in Rust -/
-class Discriminant (α : Type u) (β : outParam (Type v)) where
-  read_discriminant : α → β
-
-export Discriminant (read_discriminant)
-
-end Std
-
 namespace Discriminant
-
-meta initialize registerTraceClass `Discriminant
 
 inductive ScalarTy where
 | U8 | U16 | U32 | U64 | U128 | Usize
@@ -59,83 +47,9 @@ meta def mkScalarTy (ty : ScalarTy) : TermElabM Term := do
   | .I128 => `(_root_.Aeneas.Std.I128)
   | .Isize => `(_root_.Aeneas.Std.Isize)
 
-/-- Auxiliary helper for `generateReadDiscriminant`.
-
-This function is adapted from `Lean.Elab.Deriving.BEq`.
--/
 meta def generateReadDiscriminantCmds (declName : Name) (ty : ScalarTy) (discrValues : Option (List Nat)) :
-  TermElabM (List Syntax) := do
-  -- Lookup the declaration, which should be an inductive
-  let env ← getEnv
-  let some decl := env.findAsync? declName
-    | throwError "Could not find declaration {declName}"
-  let indVal ← match decl.constInfo.get with
-    | .inductInfo const => pure const
-    | _ => throwError "Declaration is not an inductive: {declName}"
-
-  /- We try to piggyback as much as possible on the utilities introducing for `deriving`.
-  In particular, the following helper generates the parameter names and binders we need.
-
-  The only caveat is that it introduces typeclass instances for the generic types.
-  For instance, if we give it type `inductive Foo (α β : Type)` it will generate binders:
-  `{α β : Type} [Discriminant α] [Discriminant β] (x : Foo α β)`
-  Because of this, we need to update the binders to drop `[Discriminant α]` and `[Discriminant β]`
-  (TODO: this is rather inelegant).
-  -/
-  let header ← Lean.Elab.Deriving.mkHeader ``Std.Discriminant 2 indVal
-  trace[Discriminant] "numParams: {indVal.numParams}"
-  let header : Deriving.Header :=
-    let binders := header.binders
-    let binders := binders.extract 0 indVal.numParams ++ [binders[binders.size - 2]!]
-    { header with binders }
-
-  -- Generate the value of the discriminant for each variant
-  let discrValues ← do
-    match discrValues with
-    | none => pure (indVal.ctors.mapIdx (fun n _ => n))
-    | some values =>
-      if values.length ≠ indVal.ctors.length then
-        throwError "Invalid number of values provided ({discrValues}): got {values.length}, expected {indVal.ctors.length}"
-      pure values
-
-  -- Generate the match branches
-  let alts : List (TSyntax `Lean.Parser.Term.matchAltExpr) ←
-    indVal.ctors.mapIdxM fun i ctorName => do
-    let ctorInfo ← getConstInfoCtor ctorName
-    let value ← mkScalarValue ty discrValues[i]!
-    let alt ← do
-      -- Generate one `_` pattern for each index then for each field
-      let mut patterns := #[]
-      for _ in 0...(indVal.numIndices + ctorInfo.numFields) do
-        patterns := patterns.push (← `(_))
-      let pat ← `($(mkIdent ctorName):ident $patterns:term*)
-      `(matchAltExpr| | $pat => $value:term)
-    pure alt
-  let alts := alts.toArray
-
-  -- Generate the match itself
-  let varName := header.targetNames[0]!
-  let discr : TSyntax ``Parser.Term.matchDiscr ←
-    `(Parser.Term.matchDiscr| $(mkIdent varName):term)
-  let discrs : Array (TSyntax `Lean.Parser.Term.matchDiscr) := #[discr]
-  let body ← `(match $[$discrs],* with $alts:matchAlt*)
-
-  -- Generate the syntax for function definition
-  let ty ← mkScalarTy ty
-  let auxFunName := Name.mkStr declName "read_discriminant"
-  let binders := header.binders
-  let defStx ← `(@[expose] public def $(mkIdent auxFunName):ident
-    $binders:bracketedBinder* : $ty := $body:term)
-
-  -- Generate the syntax for the instance
-  let binders := binders.extract 0 indVal.numParams
-  let args := header.argNames.map mkIdent
-  let instStx ← `(@[expose] public instance $binders:bracketedBinder* :
-      Aeneas.Std.Discriminant ($header.targetType) ($ty) where
-      read_discriminant := @$(mkIdent auxFunName):ident $args*)
-
-  --
-  pure [defStx, instStx]
+    TermElabM (List Syntax) := do
+  generateReadDiscriminantCmdsWith declName (← mkScalarTy ty) (mkScalarValue ty) discrValues
 
 /-- Given an inductive declaration name and an optional list of values, generate an instance
 of `Std.Discriminant`. If the list of values is not provided, we use values `0`, `1`, etc. -/

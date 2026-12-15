@@ -630,11 +630,42 @@ let eval_global_as_fresh_symbolic_value (span : Meta.span)
         match Charon.GAstUtils.init_fun_id_of_global global with
         | Some _ -> S.synthesize_global_eval gref sval
         | None ->
-            (* The global has no initializer: its value is a constant *)
-            let value = VLiteral (constant_expr_as_literal global.value) in
-            fun e ->
-              SymbolicAst.IntroSymbolic
-                (ctx, None, sval, VaSingleValue { value; ty }, e)
+            (* A promoted byte string has no initializer function. Keep the
+               array in its static loan instead of borrowing a temporary. *)
+            let literal (c : constant_expr) : tvalue =
+              match c.kind with
+              | CBool _ | CInteger _ | CChar _ | CFloat _ | CStr _ | CByteStr _
+                -> { value = VLiteral (constant_expr_as_literal c); ty = c.ty }
+              | _ ->
+                  [%craise] span
+                    "Expected a primitive constant in an evaluated global"
+            in
+            let value : SA.value_aggregate =
+              match (ty, global.value.kind) with
+              | TArray (elt, len, _), (CArray _ | CRepeat _) ->
+                  let n = Scalars.get_val (constant_expr_as_integer len) in
+                  let elements =
+                    match global.value.kind with
+                    | CArray elts -> List.map literal elts
+                    | CRepeat (v, count, _) ->
+                        [%sanity_check] span (count = len);
+                        (* A constant repeat can be arbitrarily large in the
+                           input IR. Refuse to expand oversized literals. *)
+                        [%cassert] span
+                          (Z.leq n (Z.of_int 65536))
+                          "Large repeated constant array needs a symbolic \
+                           repeat";
+                        let v = literal v in
+                        List.init (Z.to_int n) (fun _ -> v)
+                    | _ -> [%internal_error] span
+                  in
+                  [%sanity_check] span
+                    (Z.equal n (Z.of_int (List.length elements))
+                    && List.for_all (fun (v : tvalue) -> v.ty = elt) elements);
+                  VaArray elements
+              | _ -> VaSingleValue (literal global.value)
+            in
+            fun e -> SymbolicAst.IntroSymbolic (ctx, None, sval, value, e)
       in
       (ctx, mk_tvalue_from_symbolic_value sval, ty, cc)
 

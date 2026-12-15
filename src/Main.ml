@@ -227,6 +227,10 @@ let () =
         " For Lean: do not insert `noncomputable section` at the top of the \
          extracted files if there are external definitions not covered by the \
          standard library." );
+      ( "-lean-bounded",
+        Arg.Set lean_bounded,
+        " Use the kernel-reducible Lean fragment for checked 64-bit targets. \
+         Each loop requires a proof that its bound suffices." );
       ( "-loops-to-rec",
         Arg.Set loops_to_recursive_functions,
         " Always extract loops to recursive functions." );
@@ -496,6 +500,13 @@ let () =
     check_not !use_fuel "Options -borrow-check and -use-fuel are not compatible";
     check_not !split_files
       "Options -borrow-check and -split-files are not compatible");
+  if !lean_bounded then (
+    check (!opt_backend = Some Lean) "-lean-bounded requires -backend lean";
+    check_not !extract_decreases_clauses
+      "-lean-bounded does not use decreases clauses";
+    check_not !feature_gates
+      "-lean-bounded does not support target feature queries";
+    no_recursive_loops := true);
   check_arg_not
     !loops_to_recursive_functions
     "-loops-to-rec" !no_recursive_loops "-loops-no-rec";
@@ -586,6 +597,14 @@ let () =
       log#error "error: %s\n" s;
       exit 1
   | Ok m ->
+      if !lean_bounded then (
+        check_no_doc
+          (match m.target_information with
+          | [ (_, info) ] -> info.target_pointer_size = 8
+          | _ -> false)
+          "-lean-bounded requires one target with 64-bit pointers";
+        check_no_doc m.runtime_checks.overflow_checks
+          "-lean-bounded requires overflow checks");
       (* Clear short names to make printing more deterministic. *)
       let m = { m with short_names = Meta.AnyDeclIdHashMap.of_list [] } in
       (* Logging *)
@@ -681,13 +700,20 @@ let () =
         in
         (* Print *)
         let fmt_env = Print.crate_to_fmt_env m in
+        let show_name (meta : Types.item_meta) =
+          (* Tuple names (also used for their drop glue) have no
+             corresponding identifier in the pattern language. *)
+          match meta.name with
+          | PeBuiltin (PeTuple _, _) :: _ ->
+              "structural tuple: " ^ Print.name_to_string fmt_env meta.name
+          | _ ->
+              LlbcAstUtils.name_with_crate_to_pattern_string (Some meta.span) m
+                meta.name
+        in
         let type_decls =
           List.map
             (fun (d : Types.type_decl) ->
-              let pattern =
-                LlbcAstUtils.name_with_crate_to_pattern_string
-                  (Some d.item_meta.span) m d.item_meta.name
-              in
+              let pattern = show_name d.item_meta in
               "Type decl (pattern: [" ^ pattern ^ "]]):\n"
               ^ Print.type_decl_to_string fmt_env d)
             (Charon.GAstUtils.TypeDecls.values type_decls)
@@ -695,10 +721,7 @@ let () =
         let fun_decls =
           List.map
             (fun (d : LlbcAst.fun_decl) ->
-              let pattern =
-                LlbcAstUtils.name_with_crate_to_pattern_string
-                  (Some d.item_meta.span) m d.item_meta.name
-              in
+              let pattern = show_name d.item_meta in
               let d =
                 (* FIXME: there is a bug in the formatter when splitting the predicates
                    and trait clauses between the inherited ones and the others (the
@@ -714,10 +737,7 @@ let () =
         let global_decls =
           List.map
             (fun (d : LlbcAst.global_decl) ->
-              let pattern =
-                LlbcAstUtils.name_with_crate_to_pattern_string
-                  (Some d.item_meta.span) m d.item_meta.name
-              in
+              let pattern = show_name d.item_meta in
               "Global decl (pattern: [" ^ pattern ^ "]]):\n"
               ^ Print.global_decl_to_string fmt_env "" "  " d)
             (Charon.GAstUtils.GlobalDecls.values global_decls)
@@ -725,10 +745,7 @@ let () =
         let trait_decls =
           List.map
             (fun (d : LlbcAst.trait_decl) ->
-              let pattern =
-                LlbcAstUtils.name_with_crate_to_pattern_string
-                  (Some d.item_meta.span) m d.item_meta.name
-              in
+              let pattern = show_name d.item_meta in
               "Trait decl (pattern: [" ^ pattern ^ "]]):\n"
               ^ Print.trait_decl_to_string fmt_env "" "  " d)
             (Charon.GAstUtils.TraitDecls.values trait_decls)
@@ -775,6 +792,9 @@ let () =
 
       (* Print a warning if we had to extract opaque definitions and the option
          [-split-file] is not on *)
+      if !lean_bounded && !extracted_opaque then
+        fail_with_error_no_doc
+          "-lean-bounded cannot extract unresolved external definitions";
       if !extracted_opaque && not !split_files then
         log#lwarning
           (lazy

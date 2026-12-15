@@ -580,6 +580,9 @@ type extraction_ctx = {
   crate : A.crate;
   trans_ctx : trans_ctx;
   names_maps : names_maps;
+  field_binders : StringSet.t;
+      (** Names in scope as local binders while printing the types of fields in
+          a Lean structure. A field can shadow the head of a path. *)
   indent_incr : int;
       (** The indent increment we insert whenever we need to indent more *)
   use_dep_ite : bool;
@@ -829,7 +832,22 @@ let ctx_get_local_function (span : Meta.span) (id : A.FunDeclId.id)
 let ctx_get_type (span : Meta.span option) (id : type_id) (ctx : extraction_ctx)
     : string =
   [%sanity_check_opt_span] span (id <> TTuple);
-  ctx_get span (TypeId id) ctx
+  let name = ctx_get span (TypeId id) ctx in
+  match id with
+  | TAdtId tid when not (StringSet.is_empty ctx.field_binders) -> (
+      let raw = ctx_get_raw span (TypeId id) ctx in
+      match String.split_on_char '.' raw with
+      | head :: _ :: _ when StringSet.mem head ctx.field_binders ->
+          let def = TypeDeclId.Map.find_opt tid ctx.trans_types in
+          let namespace =
+            match def with
+            | Some { builtin_info = Some _; _ } ->
+                if !Config.lean_bounded then "Aeneas.Bounded" else "Aeneas.Std"
+            | _ -> Option.value !Config.namespace ~default:ctx.crate.name
+          in
+          "_root_." ^ escape_name namespace ^ "." ^ name
+      | _ -> name)
+  | _ -> name
 
 let ctx_get_local_type (span : Meta.span) (id : TypeDeclId.id)
     (ctx : extraction_ctx) : string =
@@ -932,6 +950,7 @@ let unop_name (unop : unop) : string =
           | Some int_ty -> int_name int_ty ^ "_not")
       | Lean -> begin
           match ty with
+          | None when !Config.lean_bounded -> "Bool.not"
           | None -> "¬"
           | Some _ -> "~~~"
         end
@@ -2251,6 +2270,22 @@ let ctx_reserve_names (names : string list) (ctx : extraction_ctx) :
   in
   let names_map = { names_map with names_set } in
   { ctx with names_maps = { ctx.names_maps with names_map } }
+
+(** In Lean, a local named [data] makes [data.Item] a field projection, even if
+    the binder is escaped as [«data»]. Reserve namespace heads only for local
+    name generation, after registering all top-level declarations. *)
+let ctx_reserve_namespace_heads (ctx : extraction_ctx) : extraction_ctx =
+  if backend () <> Lean then ctx
+  else
+    let heads =
+      StringSet.fold
+        (fun name heads ->
+          match String.index_opt name '.' with
+          | Some i -> StringSet.add (String.sub name 0 i) heads
+          | None -> heads)
+        ctx.names_maps.names_map.names_set StringSet.empty
+    in
+    ctx_reserve_names (StringSet.elements heads) ctx
 
 let ctx_add_adt_projector_names (decl_name : string) (field_names : string list)
     (ctx : extraction_ctx) : extraction_ctx =

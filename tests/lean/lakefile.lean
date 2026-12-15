@@ -22,6 +22,9 @@ package «tests» {}
 @[default_target] lean_lib BlanketImpl
 @[default_target] lean_lib BoolCmp
 @[default_target] lean_lib Borrow
+@[default_target] lean_lib BorrowedArrays
+@[default_target] lean_lib Bounded
+@[default_target] lean_lib BoundedSlices
 @[default_target] lean_lib Bst
 @[default_target] lean_lib Builtin
 @[default_target] lean_lib BuiltinAuto
@@ -82,6 +85,8 @@ package «tests» {}
 @[default_target] lean_lib LeanKeywords
 @[default_target] lean_lib LeanKeywordsClash
 @[default_target] lean_lib ListBorrows
+@[default_target] lean_lib LoopExits
+@[default_target] lean_lib LoopPrefix
 @[default_target] lean_lib Loops
 @[default_target] lean_lib LoopsAdts
 @[default_target] lean_lib LoopSharedBorrowProj
@@ -95,6 +100,7 @@ package «tests» {}
 @[default_target] lean_lib MultiTarget
 @[default_target] lean_lib MutBorrowInSharedBorrow
 @[default_target] lean_lib Names
+@[default_target] lean_lib NamespaceHead
 @[default_target] lean_lib NestedBorrows
 @[default_target] lean_lib NestedSharedBorrows
 @[default_target] lean_lib NoNestedBorrows
@@ -121,5 +127,6 @@ package «tests» {}
 @[default_target] lean_lib Tutorial
 @[default_target] lean_lib UintDivOps
 @[default_target] lean_lib Vec
+@[default_target] lean_lib VecInsert
 @[default_target] lean_lib VecIter
 @[default_target] lean_lib VecMethods

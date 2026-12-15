@@ -818,6 +818,9 @@ let export_types_group (fmt : Format.formatter) (config : gen_config)
     been checked by the caller. *)
 let export_functions_group_scc (fmt : Format.formatter) (config : gen_config)
     (ctx : gen_ctx) (is_rec : bool) (decls : Pure.fun_decl list) : unit =
+  if !Config.lean_bounded && is_rec then
+    [%craise] (List.hd decls).item_meta.span
+      "Recursive functions require a structural bound in -lean-bounded mode";
   (* Utility to check whether a function has a decrease clause *)
   let has_decreases_clause (def : Pure.fun_decl) : bool =
     PureUtils.FunLoopIdSet.mem (def.def_id, def.loop_id)
@@ -1004,9 +1007,6 @@ let export_global (fmt : Format.formatter) (config : gen_config) (ctx : gen_ctx)
 
   let is_opaque = Option.is_none body.Pure.body in
 
-  (* Save the fact that we extract opaque definitions, if we do *)
-  ctx.extracted_opaque := is_opaque || !(ctx.extracted_opaque);
-
   (* Check if it is a builtin global - if yes, we ignore it (together with the
      auxiliary functions introduced for the loops it may contain) because we
      map the definition to one in the standard library *)
@@ -1031,6 +1031,9 @@ let export_global (fmt : Format.formatter) (config : gen_config) (ctx : gen_ctx)
     && (not is_builtin) && not is_anon_const
   in
   if extract then (
+    (* A builtin such as u32::MAX may have no initializer body in the
+       LLBC, but its declaration is never emitted as an opaque global. *)
+    ctx.extracted_opaque := is_opaque || !(ctx.extracted_opaque);
     (* We don't wrap global declaration groups between calls to functions
        [{start, end}_global_decl_group] (which don't exist): global declaration
        groups are always singletons, so the [extract_global_decl] function
@@ -1371,7 +1374,8 @@ let extract_file (config : gen_config) (ctx : gen_ctx) (fi : extract_file_info)
       let import_kw =
         if !Config.use_lean_modules then "public import" else "import"
       in
-      Printf.fprintf out "%s Aeneas\n" import_kw;
+      Printf.fprintf out "%s %s\n" import_kw
+        (if !Config.lean_bounded then "Aeneas.Bounded" else "Aeneas");
       (* Add the custom imports *)
       List.iter
         (fun m -> Printf.fprintf out "%s %s\n" import_kw m)
@@ -1383,19 +1387,22 @@ let extract_file (config : gen_config) (ctx : gen_ctx) (fi : extract_file_info)
       if !Config.use_lean_modules then
         Printf.fprintf out "@[expose] public section\n";
       (* Always open the Primitives namespace *)
-      Printf.fprintf out "open Aeneas Aeneas.Std Result ControlFlow Error\n";
+      Printf.fprintf out "open %s Result ControlFlow Error\n"
+        (if !Config.lean_bounded then "Aeneas.Bounded" else "Aeneas Aeneas.Std");
       (* Silence the linters which would fire on generated code. *)
       List.iter
         (fun option -> Printf.fprintf out "set_option %s false\n" option)
-        [
-          "linter.dupNamespace";
-          "linter.hashCommand";
-          "linter.unusedVariables";
-          "linter.style.whitespace";
-          "linter.style.setOption";
-          "linter.style.longLine";
-          "linter.internalConstructors";
-        ];
+        (if !Config.lean_bounded then [ "linter.unusedVariables" ]
+         else
+           [
+             "linter.dupNamespace";
+             "linter.hashCommand";
+             "linter.unusedVariables";
+             "linter.style.whitespace";
+             "linter.style.setOption";
+             "linter.style.longLine";
+             "linter.internalConstructors";
+           ]);
       (* Max heart beats *)
       Printf.fprintf out
         "\n\
@@ -1432,8 +1439,13 @@ let extract_file (config : gen_config) (ctx : gen_ctx) (fi : extract_file_info)
       (* Initialize the theory *)
       Printf.fprintf out "val _ = new_theory \"%s\"\n\n" fi.module_name);
   (* From now onwards, we use the formatter *)
-  (* Set the margin *)
-  Format.pp_set_margin fmt 80;
+  (* In Lean the left margin is semantic. Beyond [max_indent], Format
+     aligns an application argument with its enclosing `do` statements.
+     In particular this breaks deeply nested residual branches from `?`.
+     Allow room for them without changing layout in the other backends. *)
+  if !Config.lean_bounded then
+    Format.pp_set_geometry fmt ~max_indent:152 ~margin:160
+  else Format.pp_set_margin fmt 80;
 
   (* Create a vertical box *)
   Format.pp_open_vbox fmt 0;
@@ -1540,6 +1552,7 @@ let extract_translated_crate (filename : string) (dest_dir : string)
       ExtractBase.crate;
       trans_ctx;
       names_maps;
+      field_binders = Collections.StringSet.empty;
       indent_incr = 2;
       use_dep_ite =
         Config.backend () = Lean && !Config.extract_decreases_clauses;
@@ -1715,6 +1728,7 @@ let extract_translated_crate (filename : string) (dest_dir : string)
       ctx trans_trait_impls
   in
 
+  let ctx = ExtractBase.ctx_reserve_namespace_heads ctx in
   let module_delimiter =
     match Config.backend () with
     | FStar -> "."

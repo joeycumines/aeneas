@@ -601,6 +601,10 @@ let method_names_in_impl_namespace = ref false
 (** *)
 let all_computable = ref false
 
+(** Emit the first-order Lean fragment with structural loop bounds and explicit
+    exhaustion. A successful extraction does not prove the bounds. *)
+let lean_bounded = ref false
+
 (** When extracting a trait impl, filter out the methods which are absent from
     the model of the trait declaration (its builtin info).
 

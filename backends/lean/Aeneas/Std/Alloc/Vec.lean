@@ -178,23 +178,69 @@ theorem Vec.push_spec {α : Type u} (v : Vec α) (x : α) (h : v.val.length < Us
   v1.val = v.val ++ [x] ⦄ := by
   unfold push; grind
 
+/-- The platform-independent shortcut preserves the element-count check. -/
+theorem Vec.insert_size_check (n : Nat) :
+    (n < UScalar.cMax .Usize ∨ n < Usize.max) ↔ n < Usize.max :=
+  or_iff_right_of_imp fun h => h.trans_le Usize.cMax_bound.1
+
+/-- Model of `Vec::insert` (<https://doc.rust-lang.org/std/vec/struct.Vec.html#method.insert>).
+    Rust checks the index before growing the buffer. The model tracks the `usize` element
+    count. When Rust needs to grow a buffer of non-zero-sized elements, the requested
+    capacity times the element size must fit in `isize::MAX`, and the allocator must succeed. -/
 @[expose, rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::insert" (keepParams := [true, false])]
-def Vec.insert {α : Type u} (v: Vec α) (i: Usize) (x: α) : Result (Vec α) :=
-  if i.val < v.length then
-    if h : v.length < Usize.max then
+def Vec.insert {α : Type u} (v : Vec α) (i : Usize) (x : α) : Result (Vec α) :=
+  if i.val ≤ v.length then
+    -- The common bound lets small lengths compute without consulting the platform width.
+    if h : v.length < UScalar.cMax .Usize ∨ v.length < Usize.max then
       ok (.from (v.val.insertIdx i x)
-        (List.length_insertIdx_le_succ.trans (Nat.succ_le_of_lt h)))
+        (List.length_insertIdx_le_succ.trans (Nat.succ_le_of_lt ((insert_size_check _).mp h))))
     else
       fail maximumSizeExceeded
   else
     fail arrayOutOfBounds
 
+/-- An accepted index inserts one element, also when `i = v.len`. -/
 @[step]
-theorem Vec.insert_spec {α : Type u} (v: Vec α) (i: Usize) (x: α)
-  (hbound : i.val < v.length)
-  (hsize : v.length < Usize.max) :
-  v.insert i x ⦃ nv => nv.val = v.val.insertIdx i x ⦄ := by
-  simp [insert, *]
+theorem Vec.insert_spec {α : Type u} (v : Vec α) (i : Usize) (x : α)
+    (hbound : i.val ≤ v.length) (hsize : v.length < Usize.max) :
+    v.insert i x ⦃ (nv : Vec α) =>
+      nv.val = v.val.insertIdx i x ∧ nv.length = v.length + 1 ⦄ := by
+  simp [insert, hbound, hsize, List.length_insertIdx_of_le_length hbound]
+
+/-- Exact success conditions for the element-count model. -/
+theorem Vec.insert_ok_iff {α : Type u} (v : Vec α) (i : Usize) (x : α) (nv : Vec α) :
+    v.insert i x = .ok nv ↔
+      i.val ≤ v.length ∧ v.length < Usize.max ∧ nv.val = v.val.insertIdx i x := by
+  by_cases hbound : i.val ≤ v.length
+  · simp only [insert, ite_eq_left hbound]
+    split
+    · rename_i hcheck
+      simp [hbound, (insert_size_check _).mp hcheck, Vec.eq_iff, eq_comm]
+    · rename_i hcheck
+      simp [mt (insert_size_check _).mpr hcheck]
+  · simp [insert, hbound]
+
+/-- Only indices strictly beyond the end fail the bounds check. -/
+theorem Vec.insert_out_of_bounds_iff {α : Type u} (v : Vec α) (i : Usize) (x : α) :
+    v.insert i x = .fail .arrayOutOfBounds ↔ v.length < i.val := by
+  by_cases hbound : i.val ≤ v.length
+  · simp only [insert, ite_eq_left hbound]
+    split <;> simp [Nat.not_lt_of_ge hbound]
+  · simp [insert, hbound, Nat.lt_of_not_ge hbound]
+
+/-- The model's size failure is exhaustion of the `usize` element count. -/
+theorem Vec.insert_maximum_size_exceeded_iff {α : Type u} (v : Vec α) (i : Usize) (x : α) :
+    v.insert i x = .fail .maximumSizeExceeded ↔ v.length = Usize.max := by
+  by_cases hsize : v.length < Usize.max
+  · by_cases hbound : i.val ≤ v.length
+    · simp [insert, hbound, hsize, Nat.ne_of_lt hsize]
+    · simp [insert, hbound, Nat.ne_of_lt hsize]
+  · have hmax : v.length = Usize.max := Nat.le_antisymm v.property (Nat.le_of_not_gt hsize)
+    have hbound : i.val ≤ v.length := by
+      simpa only [hmax, UScalar.rMax_eq_max, UScalar.max_USize_eq] using i.hrBounds
+    have hcheck := mt (insert_size_check v.length).mp hsize
+    rw [insert, ite_eq_left hbound, dite_eq_right hcheck]
+    simp [hmax]
 
 @[expose] def Vec.index_usize {α : Type u} (v: Vec α) (i: Usize) : Result α :=
   match v[i.val]? with

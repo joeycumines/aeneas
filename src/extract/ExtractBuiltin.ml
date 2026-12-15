@@ -877,7 +877,27 @@ let mk_builtin_funs () : (pattern * Pure.builtin_fun_info) list =
                    (false, "rotate_right");
                  ])
              all_int_names)
-      @ lean_builtin_funs)
+      @ lean_builtin_funs
+      @
+      if !Config.lean_bounded then
+        [
+          mk_fun "alloc::vec::{alloc::vec::Vec<@T>}::pop"
+            ~extract_name:(Some "alloc.vec.Vec.pop")
+            ~keep_params:(Some [ true; false ])
+            ();
+          mk_fun "core::option::{core::option::Option<@T>}::as_ref"
+            ~extract_name:(Some "core.option.Option.as_ref") ();
+          mk_fun "core::str::{str}::as_bytes"
+            ~extract_name:(Some "core.str.Str.as_bytes") ();
+          mk_fun
+            "core::option::{core::clone::Clone<core::option::Option<@T>>}::clone"
+            ~extract_name:(Some "core.option.Option.clone") ();
+          mk_fun
+            "core::fmt::{core::fmt::Formatter<'a>}::debug_c_like_enum_write_str"
+            ~extract_name:
+              (Some "core.fmt.Formatter.debug_c_like_enum_write_str") ();
+        ]
+      else [])
 
 let builtin_funs : unit -> (pattern * Pure.builtin_fun_info) list =
   (* We need to take into account the default trait methods *)

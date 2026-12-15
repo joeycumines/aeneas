@@ -523,11 +523,76 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
   let f0 = f in
   let span = f.item_meta.span in
 
+  (* The join at a loop exit should not need to merge dead loans. In particular
+     a [for] loop can still have a mutable borrow of the iterator on both the
+     [None] path and an explicit [break] path. Move the common storage cleanup
+     to the incoming edges; do not cross any operation or inner loop. *)
+  let cleanup_breaks (loop : block) after =
+    let rec split acc = function
+      | ({ kind = StorageDead _; _ } as st) :: rest -> split (st :: acc) rest
+      | rest -> (List.rev acc, rest)
+    in
+    let cleanup, rest = split [] after in
+    let edges = ref 0 in
+    let visitor =
+      object
+        inherit [_] map_statement as super
+        method! visit_Loop () inner = Loop inner
+
+        method! visit_block () b =
+          let on_edge (st : statement) =
+            match st.kind with
+            | Break 0 ->
+                incr edges;
+                cleanup @ [ st ]
+            | _ -> [ st ]
+          in
+          let b = super#visit_block () b in
+          { b with statements = List.concat_map on_edge b.statements }
+      end
+    in
+    if cleanup = [] then (loop, after)
+    else
+      let updated = visitor#visit_block () loop in
+      if !edges > 1 then (updated, rest) else (loop, after)
+  in
+
+  (* A loop inside a switch may have its normal continuation split between
+     the branch and the enclosing block. When moving that continuation to a
+     break edge, returns in *all* its branches must become breaks too. *)
+  let move_continuation (after : statement list) =
+    let rec terminal statements =
+      List.exists
+        (fun (st : statement) ->
+          match st.kind with
+          | Return | Panic _ | UnwindTerminate _ | UndefinedBehavior -> true
+          | Switch (_, branches) ->
+              List.for_all (fun b -> terminal b.statements) branches
+          | _ -> false)
+        statements
+    in
+    [%cassert] span (terminal after)
+      "Early returns inside of loops require a terminating continuation";
+    let visitor =
+      object
+        inherit [_] map_statement as super
+        method! visit_Loop i loop = super#visit_Loop (i + 1) loop
+
+        method! visit_Return depth =
+          [%cassert] span (depth = 0)
+            "Early returns in a loop following another loop are not supported";
+          Break 0
+      end
+    in
+    List.map (visitor#visit_statement 0) after
+  in
+
   let visitor =
     object (self)
       inherit [_] map_statement as super
 
       (* [after]: the list of statements coming *after* this one in this block.
+         [tail]: the continuation in enclosing switches, outside this block.
 
          We return:
          - the list of statements resulting from updating the current statement
@@ -535,15 +600,29 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
            (the reason is that we might have moved some of those statements
            inside the current statement).
       *)
-      method update_statement (depth : int) (st : statement)
-          (after : statement list) : statement list * statement list =
+      method update_statement (depth : int) (tail : statement list)
+          (st : statement) (after : statement list) :
+          statement list * statement list =
         match st.kind with
+        | Switch (data, branches) when depth = 0 ->
+            let tail = after @ tail in
+            let branches = List.map (self#update_block depth tail) branches in
+            ([ { st with kind = Switch (data, branches) } ], after)
         | Loop loop -> (
             (* Recursively update the loop.
 
                Note that doing this will raise an exception if we find a loop with
                an early return. *)
-            try ([ { st with kind = self#visit_Loop (depth + 1) loop } ], after)
+            try
+              let updated = self#visit_Loop (depth + 1) loop in
+              let updated, after =
+                match updated with
+                | Loop b ->
+                    let b, after = cleanup_breaks b after in
+                    (Loop b, after)
+                | _ -> [%internal_error] span
+              in
+              ([ { st with kind = updated } ], after)
             with FoundStatement return_st ->
               (* An exception was raised: it means we found a return in the loop: attempt
                  to replace it with a break.
@@ -600,20 +679,7 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
                 (* Check if the statements after the loop end with a return or a panic.
                    We output the statements with which to replace breaks.
                 *)
-                let rec decompose_after (after : statement list) :
-                    statement list =
-                  match after with
-                  | [] ->
-                      [%craise] span
-                        "Early returns inside of loops are not supported yet"
-                  | st :: after -> (
-                      match st.kind with
-                      | Return -> [ { st with kind = Break 0 } ]
-                      | Panic _ | UnwindTerminate _ | UndefinedBehavior ->
-                          [ st ]
-                      | _ -> st :: decompose_after after)
-                in
-                let after = decompose_after after in
+                let after = move_continuation (after @ tail) in
                 let replace (st : statement) : statement list =
                   match st.kind with
                   | Return ->
@@ -656,15 +722,17 @@ let update_loops (crate : crate) (f : fun_decl) : fun_decl =
                 ([ loop; return_st ], []))
         | _ -> ([ self#visit_statement depth st ], after)
 
-      method! visit_block depth (block : block) : block =
+      method update_block depth tail (block : block) : block =
         let rec update (stl : statement list) : statement list =
           match stl with
           | [] -> []
           | st :: stl ->
-              let stl0, stl1 = self#update_statement depth st stl in
+              let stl0, stl1 = self#update_statement depth tail st stl in
               stl0 @ update stl1
         in
         { block with statements = update block.statements }
+
+      method! visit_block depth block = self#update_block depth [] block
 
       method! visit_Break depth i =
         [%cassert] span (i = 0) "Breaks to outer loops are not supported yet";
