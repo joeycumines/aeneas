@@ -270,7 +270,7 @@ theorem debug_c_like_enum_write_str_of_field (f : Formatter) (s field : Str)
       rcases field with ⟨⟨fieldBytes, _⟩⟩
       change actualBytes = fieldBytes at hbytes
       cases hbytes
-      rfl
+      congr 2; apply Subsingleton.elim
     rw [he, heq, write_str_eq_ok]
 
 theorem debug_c_like_enum_write_str_eq_ok_iff (f : Formatter) (s : Str)

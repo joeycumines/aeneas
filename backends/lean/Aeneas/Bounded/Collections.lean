@@ -6,6 +6,8 @@ namespace Aeneas.Bounded
 
 structure core.clone.Clone (α : Type u) where
   clone : α → Result α
+  /-- Only identity clones may share immutable list storage. -/
+  identity : Option (PLift (∀ x, clone x = .ok x)) := none
 
 structure core.marker.Copy (α : Type u) where
   cloneInst : core.clone.Clone α
@@ -16,7 +18,7 @@ def core.clone.impls.CloneBool.clone (x : Bool) := x
 def core.clone.impls.CloneU8.clone (x : Std.U8) := x
 def core.clone.impls.CloneU32.clone (x : Std.U32) := x
 def core.clone.impls.CloneU64.clone (x : Std.U64) := x
-def core.clone.CloneU8 : core.clone.Clone Std.U8 := ⟨.ok⟩
+def core.clone.CloneU8 : core.clone.Clone Std.U8 := ⟨.ok, some ⟨fun _ => rfl⟩⟩
 
 inductive core.result.Result (α : Type u) (ε : Type v) where
   | Ok (value : α)
@@ -32,18 +34,58 @@ def core.option.Option.clone (inst : core.clone.Clone α) (x : Option α) : Resu
   | none => .ok none
   | some y => do return some (← inst.clone y)
 
+/-- Successive splits at increasing offsets share the reductions of earlier
+    suffixes. Keep the list fixed in the recursive call. -/
+def suffix (xs : List α) : Nat → List α
+  | 0 => xs
+  | n + 1 => (suffix xs n).tail
+
+@[simp] theorem suffix_eq_drop (xs : List α) (n : Nat) : suffix xs n = xs.drop n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [suffix, ih, List.tail_drop]
+
+/-- A canonical reverse view of live storage, so that repeated pushes can
+    share the old prefix. The instance argument keeps list literals usable. -/
+class ReverseView (xs : List α) where
+  items : List α
+  correct : items = xs.reverse
+deriving DecidableEq, Repr
+
+instance (xs : List α) : ReverseView xs := ⟨_, rfl⟩
+
+instance (xs : List α) : Subsingleton (ReverseView xs) where
+  allEq a b := by
+    rcases a with ⟨_, rfl⟩
+    rcases b with ⟨_, rfl⟩
+    rfl
+
 /-- A logical view of live elements, not a promise that every such list
     can be allocated. Users of this model must justify the byte layout
     and the growth policy on their use domain independently. -/
 structure Slice (α : Type u) where
   val : List α
   bound : val.length < UScalarTy.Usize.size
+  [view : ReverseView val]
 deriving DecidableEq, Repr
+
+def Slice.ofReverse (xs : List α) (h : xs.length < UScalarTy.Usize.size) : Slice α :=
+  @Slice.mk α xs.reverse (by simpa using h) ⟨xs, (List.reverse_reverse xs).symm⟩
+
+@[simp] theorem Slice.ofReverse_val (xs : List α) (h) :
+    (Slice.ofReverse xs h).val = xs.reverse := rfl
+
+@[simp] theorem Slice.view_items (s : Slice α) : s.view.items = s.val.reverse :=
+  s.view.correct
 
 def Slice.len (xs : Slice α) : Std.Usize := ⟨xs.val.length, xs.bound⟩
 
 def Slice.index_usize (xs : Slice α) (i : Std.Usize) : Result α :=
-  if h : i.val < xs.val.length then .ok xs.val[i.val] else .fail .arrayOutOfBounds
+  if h : i.val < xs.val.length then
+    .ok ((suffix xs.val i.val).head (by
+      simp only [suffix_eq_drop, ne_eq, List.drop_eq_nil_iff]
+      exact Nat.not_le_of_lt h))
+  else .fail .arrayOutOfBounds
 
 def Slice.set (xs : Slice α) (i : Std.Usize) (value : α) : Slice α :=
   ⟨xs.val.set i.val value, by simpa using xs.bound⟩
@@ -91,8 +133,8 @@ def Vec.index_mut (inst : core.slice.index.SliceIndex α ι β) (v : Vec α) (i 
   inst.index_mut v i
 
 def Vec.push (v : Vec α) (x : α) : Result (Vec α) :=
-  if h : v.val.length + 1 < UScalarTy.Usize.size then
-    .ok ⟨v.val ++ [x], by simpa using h⟩
+  if h : v.view.items.length + 1 < UScalarTy.Usize.size then
+    .ok (Slice.ofReverse (x :: v.view.items) h)
   else .fail .maximumSizeExceeded
 
 /-- `Vec::pop` reads the old last element after decrementing the length.
@@ -121,17 +163,40 @@ theorem cloneElements_length {inst : core.clone.Clone α} {xs ys}
     subst ys
     simp [ih hxs]
 
+/-- Bulk copying is sound only with a witness for every element. Otherwise
+    retain the original forward traversal, including the first failure. -/
+def copyElements (inst : core.clone.Clone α) (xs : List α) : Result (List α) :=
+  match inst.identity with
+  | some _ => .ok xs
+  | none => cloneElements inst xs
+
+theorem copyElements_eq (inst : core.clone.Clone α) (xs : List α) :
+    copyElements inst xs = cloneElements inst xs := by
+  unfold copyElements
+  split
+  · rename_i h _
+    induction xs with
+    | nil => rfl
+    | cons x xs ih => rw [cloneElements, h.down, ← ih]; rfl
+  · rfl
+
+theorem copyElements_length {inst : core.clone.Clone α} {xs ys}
+    (h : copyElements inst xs = .ok ys) : ys.length = xs.length :=
+  cloneElements_length ((copyElements_eq inst xs).symm.trans h)
+
 def CloneVec.clone (inst : core.clone.Clone α) (v : Vec α) : Result (Vec α) :=
-  match h : cloneElements inst v.val with
-  | .ok ys => .ok ⟨ys, by rw [cloneElements_length h]; exact v.bound⟩
+  match h : copyElements inst v.val with
+  | .ok ys => .ok ⟨ys, by rw [copyElements_length h]; exact v.bound⟩
   | .fail e => .fail e
   | .exhausted => .exhausted
 
 def Vec.extend_from_slice (inst : core.clone.Clone α) (v : Vec α) (s : Slice α) :
     Result (Vec α) :=
-  if h : v.val.length + s.val.length < UScalarTy.Usize.size then
-    match hc : cloneElements inst s.val with
-    | .ok ys => .ok ⟨v.val ++ ys, by rw [List.length_append, cloneElements_length hc]; exact h⟩
+  if h : v.view.items.length + s.val.length < UScalarTy.Usize.size then
+    match hc : copyElements inst s.val with
+    | .ok ys => .ok (Slice.ofReverse (ys.reverse ++ v.view.items) (by
+      rw [List.length_append, List.length_reverse, copyElements_length hc, Nat.add_comm]
+      exact h))
     | .fail e => .fail e
     | .exhausted => .exhausted
   else .fail .maximumSizeExceeded

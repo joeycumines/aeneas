@@ -62,7 +62,8 @@ theorem val_inj {s t : Slice α} (h : s.val = t.val) : s = t := by
   cases s
   cases t
   cases h
-  rfl
+  congr 1
+  apply Subsingleton.elim
 
 theorem eq_iff_val_eq {s t : Slice α} : s = t ↔ s.val = t.val :=
   ⟨congrArg Slice.val, val_inj⟩
@@ -174,7 +175,7 @@ namespace alloc.vec
 theorem Vec.pop_snoc (v : Vec α) (x : α)
     (h : (v.val ++ [x]).length < UScalarTy.Usize.size) :
     Vec.pop ⟨v.val ++ [x], h⟩ = .ok (some x, v) := by
-  simp [Vec.pop]
+  simp [Vec.pop, Slice.eq_iff_val_eq]
 
 @[simp] theorem Vec.new_val (α : Type u) : (Vec.new α).val = [] := rfl
 @[simp] theorem Vec.deref_eq (v : Vec α) : v.deref = v := rfl
@@ -230,13 +231,12 @@ theorem Vec.push_eq_ok_iff {v out : Vec α} {x : α} :
   · intro h
     unfold push at h
     split at h
-    · exact congrArg Slice.val (Result.ok.inj h).symm
+    · simpa using congrArg Slice.val (Result.ok.inj h).symm
     · contradiction
   · intro h
     have fits : v.val.length + 1 < UScalarTy.Usize.size := by
       simpa [h] using out.bound
-    simp only [push, dite_eq_left fits]
-    exact congrArg Result.ok (Slice.val_inj h.symm)
+    simp [push, fits, Slice.eq_iff_val_eq, h]
 
 theorem Vec.push_of_lt (v : Vec α) (x : α)
     (h : v.val.length + 1 < UScalarTy.Usize.size) :
@@ -386,26 +386,27 @@ theorem CloneVec.clone_eq_ok_iff {inst : core.clone.Clone α} {v out : Vec α} :
     CloneVec.clone inst v = .ok out ↔ ClonesTo inst v.val out.val := by
   rw [← cloneElements_eq_ok_iff]
   unfold CloneVec.clone
-  split <;> simp_all [Slice.eq_iff_val_eq]
+  split <;> simp_all [← copyElements_eq, Slice.eq_iff_val_eq]
 
 theorem CloneVec.clone_eq_fail_iff {inst : core.clone.Clone α} {v : Vec α} {e : Error} :
     CloneVec.clone inst v = .fail e ↔ CloneStopsAt inst v.val (.fail e) := by
   rw [← cloneElements_eq_fail_iff]
   unfold CloneVec.clone
-  split <;> simp_all
+  split <;> simp_all [← copyElements_eq]
 
 theorem CloneVec.clone_eq_exhausted_iff {inst : core.clone.Clone α} {v : Vec α} :
     CloneVec.clone inst v = .exhausted ↔ CloneStopsAt inst v.val .exhausted := by
   rw [← cloneElements_eq_exhausted_iff]
   unfold CloneVec.clone
-  split <;> simp_all
+  split <;> simp_all [← copyElements_eq]
 
 theorem CloneVec.clone_eq_self_iff {inst : core.clone.Clone α} {v : Vec α} :
     CloneVec.clone inst v = .ok v ↔ ∀ x ∈ v.val, inst.clone x = .ok x :=
   clone_eq_ok_iff.trans ClonesTo.self_iff
 
 @[simp] theorem CloneVec.clone_new (inst : core.clone.Clone α) :
-    CloneVec.clone inst (Vec.new α) = .ok (Vec.new α) := rfl
+    CloneVec.clone inst (Vec.new α) = .ok (Vec.new α) := by
+  exact clone_eq_self_iff.mpr (by simp [Vec.new])
 
 theorem Vec.extend_from_slice_eq_ok_iff {inst : core.clone.Clone α} {v out : Vec α}
     {s : Slice α} :
@@ -414,11 +415,11 @@ theorem Vec.extend_from_slice_eq_ok_iff {inst : core.clone.Clone α} {v out : Ve
       ∃ ys, ClonesTo inst s.val ys ∧ out.val = v.val ++ ys := by
   simp only [← cloneElements_eq_ok_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, dite_eq_left fits]
+  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits]
     split
-    · simp_all [Slice.eq_iff_val_eq, eq_comm]
-    · simp_all
-    · simp_all
+    · simp_all [← copyElements_eq, Slice.eq_iff_val_eq, eq_comm]
+    · simp_all [← copyElements_eq]
+    · simp_all [← copyElements_eq]
   · simp [extend_from_slice, fits]
 
 theorem Vec.extend_from_slice_eq_fail_iff {inst : core.clone.Clone α} {v : Vec α}
@@ -428,9 +429,9 @@ theorem Vec.extend_from_slice_eq_fail_iff {inst : core.clone.Clone α} {v : Vec 
       (v.val.length + s.val.length < UScalarTy.Usize.size ∧ CloneStopsAt inst s.val (.fail e)) := by
   rw [← cloneElements_eq_fail_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, dite_eq_left fits, Nat.not_le_of_lt fits,
+  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits, Nat.not_le_of_lt fits,
       false_and, false_or]
-    split <;> simp_all
+    split <;> simp_all [← copyElements_eq]
   · simp [extend_from_slice, fits, Nat.le_of_not_gt fits, eq_comm]
 
 theorem Vec.extend_from_slice_eq_exhausted_iff {inst : core.clone.Clone α} {v : Vec α}
@@ -439,8 +440,8 @@ theorem Vec.extend_from_slice_eq_exhausted_iff {inst : core.clone.Clone α} {v :
       v.val.length + s.val.length < UScalarTy.Usize.size ∧ CloneStopsAt inst s.val .exhausted := by
   rw [← cloneElements_eq_exhausted_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, dite_eq_left fits]
-    split <;> simp_all
+  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits]
+    split <;> simp_all [← copyElements_eq]
   · simp [extend_from_slice, fits]
 
 theorem Vec.extend_from_slice_of_identity {inst : core.clone.Clone α} {v out : Vec α}
@@ -643,13 +644,13 @@ section
 open alloc.vec
 open core.slice.iter
 
-private def successorClone : core.clone.Clone Nat := ⟨fun n => .ok (n + 1)⟩
+private def successorClone : core.clone.Clone Nat := { clone := fun n => .ok (n + 1) }
 
 private def interruptedClone : core.clone.Clone Nat :=
-  ⟨fun n => match n with
+  { clone := fun n => match n with
     | 1 => .fail .panic
     | 2 => .exhausted
-    | _ => .ok n⟩
+    | _ => .ok n }
 
 example : Vec.new Nat = ⟨[], by decide⟩ := rfl
 example : (Vec.new Nat).len = ⟨0, by decide⟩ := rfl

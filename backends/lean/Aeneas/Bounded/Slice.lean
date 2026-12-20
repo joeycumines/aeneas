@@ -11,8 +11,8 @@ def core.slice.Slice.split_at (xs : Slice α) (i : Std.Usize) : Result (Slice α
     .ok (⟨xs.val.take i.val, by
             rw [List.length_take]
             exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) xs.bound⟩,
-         ⟨xs.val.drop i.val, by
-            rw [List.length_drop]
+         ⟨suffix xs.val i.val, by
+            rw [suffix_eq_drop, List.length_drop]
             exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) xs.bound⟩)
   else .fail .arrayOutOfBounds
 
@@ -20,7 +20,7 @@ theorem split_at_spec (xs : Slice α) (i : Std.Usize) (h : i.val ≤ xs.val.leng
     ∃ left right, core.slice.Slice.split_at xs i = .ok (left, right) ∧
       left.val ++ right.val = xs.val ∧ left.val.length = i.val := by
   rw [core.slice.Slice.split_at, ite_eq_left h]
-  refine ⟨_, _, rfl, List.take_append_drop _ _, ?_⟩
+  refine ⟨_, _, rfl, by simp, ?_⟩
   exact (List.length_take (i := i.val) (l := xs.val)).trans (Nat.min_eq_left h)
 
 theorem split_at_fail (xs : Slice α) (i : Std.Usize) (e : Error) :

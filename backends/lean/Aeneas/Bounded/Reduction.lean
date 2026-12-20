@@ -1,0 +1,41 @@
+module
+import Aeneas.Bounded.Slice
+import Aeneas.Bounded.CollectionLaws
+
+/-! Standalone kernel regression for an append-heavy producer followed by
+    sequential reads. Run with lean -s 262144 -M 4096. -/
+open Aeneas.Bounded
+open alloc.vec
+
+namespace Reduction
+set_option maxRecDepth 50000
+set_option maxHeartbeats 100000000
+
+private def build : Nat → Result (Vec Nat)
+  | 0 => .ok (Vec.new Nat)
+  | n + 1 => do (← build n).push n
+
+private def scan (xs : Slice Nat) : Nat → Result Nat
+  | 0 => .ok 0
+  | n + 1 => do
+    let i := UScalar.wrap .Usize n
+    let (_, rest) ← core.slice.Slice.split_at xs i
+    let x ← xs.index_usize i
+    return (← scan xs n) + x + rest.len.val
+
+-- Each summand is i + (512 - i). Reversed order alone
+-- is caught by the independent list equality.
+theorem ordered : build 512 = .ok ⟨List.range 512, by decide +kernel⟩ := by
+  exact Eq.refl (build 512)
+
+theorem scanned : (build 512 >>= fun v => scan v 512) = .ok 262144 := by
+  exact Eq.refl (build 512 >>= fun v => scan v 512)
+
+example : (build 3 >>= fun v => v.index_usize ⟨3, by decide⟩) =
+    .fail .arrayOutOfBounds := rfl
+example : (build 3 >>= fun v => core.slice.Slice.split_at v ⟨4, by decide⟩) =
+    .fail .arrayOutOfBounds := rfl
+
+example (xs : Slice Std.U8) : alloc.slice.Slice.to_vec core.clone.CloneU8 xs = .ok xs := by
+  exact alloc.slice.Slice.to_vec_eq_self_iff.mpr (fun _ _ => rfl)
+end Reduction
