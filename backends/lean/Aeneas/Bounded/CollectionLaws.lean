@@ -169,13 +169,19 @@ end core.option.Option
 
 namespace alloc.vec
 
+theorem Vec.pop_eq (v : Vec α) :
+    v.pop = .ok (v.val.getLast?, ⟨v.val.dropLast, by
+      rw [List.length_dropLast]
+      exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) v.bound⟩) := by
+  simp [Vec.pop, Slice.eq_iff_val_eq]
+
 @[simp] theorem Vec.pop_empty (α : Type u) :
     (Vec.new α).pop = .ok (none, Vec.new α) := rfl
 
 theorem Vec.pop_snoc (v : Vec α) (x : α)
     (h : (v.val ++ [x]).length < UScalarTy.Usize.size) :
     Vec.pop ⟨v.val ++ [x], h⟩ = .ok (some x, v) := by
-  simp [Vec.pop, Slice.eq_iff_val_eq]
+  simp [Vec.pop_eq, Slice.eq_iff_val_eq]
 
 @[simp] theorem Vec.new_val (α : Type u) : (Vec.new α).val = [] := rfl
 @[simp] theorem Vec.deref_eq (v : Vec α) : v.deref = v := rfl

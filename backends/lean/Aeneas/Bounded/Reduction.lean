@@ -38,4 +38,15 @@ example : (build 3 >>= fun v => core.slice.Slice.split_at v ⟨4, by decide⟩) 
 
 example (xs : Slice Std.U8) : alloc.slice.Slice.to_vec core.clone.CloneU8 xs = .ok xs := by
   exact alloc.slice.Slice.to_vec_eq_self_iff.mpr (fun _ _ => rfl)
+-- Force each observation in order, including the final empty vector.
+private def drain : Nat → Vec Nat → Result (List (Option Nat) × Vec Nat)
+  | 0, v => .ok ([], v)
+  | n + 1, v => do
+    let (x, rest) ← v.pop
+    let (xs, final) ← drain n rest
+    return (x :: xs, final)
+
+theorem drained : (build 512 >>= drain 513) =
+    .ok (((List.range 512).reverse.map some) ++ [none], Vec.new Nat) := by
+  exact Eq.refl (build 512 >>= drain 513)
 end Reduction

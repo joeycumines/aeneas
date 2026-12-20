@@ -138,11 +138,11 @@ def Vec.push (v : Vec α) (x : α) : Result (Vec α) :=
   else .fail .maximumSizeExceeded
 
 /-- `Vec::pop` reads the old last element after decrementing the length.
-    The empty branch, in contrast, does not even decrement the length. -/
+    Consume the reverse view directly so a stack drain shares each tail. -/
 def Vec.pop (v : Vec α) : Result (Option α × Vec α) :=
-  .ok (v.val.getLast?, ⟨v.val.dropLast, by
-    rw [List.length_dropLast]
-    exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) v.bound⟩)
+  .ok (v.view.items.head?, Slice.ofReverse v.view.items.tail (by
+    rw [Slice.view_items, List.length_tail, List.length_reverse]
+    exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) v.bound))
 
 -- Do not use List.mapM here: element cloning can fail, and the first
 -- failure in forward order is observable.

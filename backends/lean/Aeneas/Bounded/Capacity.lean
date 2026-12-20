@@ -447,7 +447,7 @@ theorem vec_pop {elemBytes capacity : Nat} (v : Vec α)
   have shortened : v.val.dropLast.length ≤ v.val.length := by
     rw [List.length_dropLast]
     exact Nat.sub_le ..
-  refine ⟨⟨v.val.dropLast, Nat.lt_of_le_of_lt shortened v.bound⟩, rfl, rfl, state.shorten shortened, ?_⟩
+  refine ⟨⟨v.val.dropLast, Nat.lt_of_le_of_lt shortened v.bound⟩, Vec.pop_eq v, rfl, state.shorten shortened, ?_⟩
   intro nonempty
   rw [List.length_dropLast]
   exact Nat.lt_of_lt_of_le (Nat.sub_lt nonempty (by decide)) state.1
