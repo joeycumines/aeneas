@@ -1,6 +1,7 @@
 module
 import Aeneas.Bounded.Slice
 import Aeneas.Bounded.CollectionLaws
+import Aeneas.Bounded.SkewLaws
 
 /-! Standalone kernel regression for an append-heavy producer followed by
     sequential reads. Run with lean -s 262144 -M 4096. -/
@@ -13,7 +14,10 @@ set_option maxHeartbeats 100000000
 
 private def build : Nat → Result (Vec Nat)
   | 0 => .ok (Vec.new Nat)
-  | n + 1 => do (← build n).push n
+  | n + 1 => do
+    let v ← build n
+    -- Observe every intermediate length, as when assigning row IDs.
+    v.push v.len.val
 
 private def scan (xs : Slice Nat) : Nat → Result Nat
   | 0 => .ok 0
@@ -49,4 +53,18 @@ private def drain : Nat → Vec Nat → Result (List (Option Nat) × Vec Nat)
 theorem drained : (build 512 >>= drain 513) =
     .ok (((List.range 512).reverse.map some) ++ [none], Vec.new Nat) := by
   exact Eq.refl (build 512 >>= drain 513)
+
+-- A growing row arena: immediately update each new row, then edit the
+-- first row without rebuilding all its successors. Check the entire arena.
+private def rows : Nat → Result (Vec Nat)
+  | 0 => .ok (Vec.new Nat)
+  | n + 1 => do
+    let v ← (← rows n).push 0
+    let inst := core.slice.index.SliceIndexUsizeSlice Nat
+    let (x, set) ← Vec.index_mut inst v (UScalar.wrap .Usize n)
+    let (_, first) ← Vec.index_mut inst (set (x + n)) ⟨0, by decide⟩
+    return first (n + 1)
+
+theorem edited : rows 512 = .ok ⟨512 :: (List.range 512).tail, by decide +kernel⟩ := by
+  exact Eq.refl (rows 512)
 end Reduction

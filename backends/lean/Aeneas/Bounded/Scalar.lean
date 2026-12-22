@@ -77,8 +77,13 @@ instance (a b : UScalar t) : Decidable (a ≤ b) := inferInstanceAs (Decidable (
 instance (a b : IScalar t) : Decidable (a < b) := inferInstanceAs (Decidable (a.val < b.val))
 instance (a b : IScalar t) : Decidable (a ≤ b) := inferInstanceAs (Decidable (a.val ≤ b.val))
 
-def UScalar.checked (t : UScalarTy) (n : Nat) : Result (UScalar t) :=
-  if h : n < t.size then .ok ⟨n, h⟩ else .fail .integerOverflow
+/-- Force the arithmetic result before putting it back in a loop state.
+Otherwise each cursor contains a suspended projection of its predecessor.
+A long sequence of increments then makes conversion compare deep trees.
+Matching on `Nat` leaves a numeral predecessor in the successor branch. -/
+def UScalar.checked (t : UScalarTy) : Nat → Result (UScalar t)
+  | 0 => .ok ⟨0, by cases t <;> decide⟩
+  | n + 1 => if h : n + 1 < t.size then .ok ⟨n + 1, h⟩ else .fail .integerOverflow
 
 def IScalar.checked (t : IScalarTy) (n : Int) : Result (IScalar t) :=
   if h : -t.half ≤ n ∧ n < t.half then .ok ⟨n, h⟩ else .fail .integerOverflow

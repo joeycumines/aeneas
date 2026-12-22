@@ -24,6 +24,12 @@ theorem UScalar.max_succ (t : UScalarTy) : (UScalar.max t).val + 1 = 2 ^ t.bits 
 
 namespace UScalar
 
+theorem checked_eq (t : UScalarTy) (n : Nat) :
+    checked t n = if h : n < t.size then .ok ⟨n,h⟩ else .fail .integerOverflow := by
+  cases n with
+  | zero => rw [dite_eq_left (by cases t <;> decide)]; rfl
+  | succ _ => rfl
+
 theorem val_inj {a b : UScalar t} : a.val = b.val → a = b := by
   cases a
   cases b
@@ -35,22 +41,22 @@ theorem checked_eq_ok_iff {n : Nat} {z : UScalar t} :
     checked t n = .ok z ↔ z.val = n := by
   constructor
   · intro h
-    unfold checked at h
+    rw [checked_eq] at h
     split at h
     · exact congrArg UScalar.val (Result.ok.inj h).symm
     · contradiction
   · rintro rfl
-    exact dite_eq_left z.bound
+    rw [checked_eq,dite_eq_left z.bound]
 
 theorem checked_eq_fail_iff {n : Nat} {e : Error} :
     checked t n = .fail e ↔ t.size ≤ n ∧ e = .integerOverflow := by
   by_cases h : n < t.size
-  · simp [checked, h, Nat.not_le_of_lt h]
-  · simp [checked, h, Nat.le_of_not_gt h, eq_comm]
+  · simp [checked_eq, h, Nat.not_le_of_lt h]
+  · simp [checked_eq, h, Nat.le_of_not_gt h, eq_comm]
 
 theorem checked_ne_exhausted (t : UScalarTy) (n : Nat) :
     checked t n ≠ .exhausted := by
-  unfold checked
+  rw [checked_eq]
   split <;> simp
 
 theorem add_eq_ok_iff {a b z : UScalar t} :

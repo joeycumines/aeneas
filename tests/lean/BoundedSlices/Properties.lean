@@ -12,7 +12,7 @@ theorem suffix_refused (xs : Slice Std.U8) (n : Std.Usize) (h : xs.val.length < 
     suffix xs n = .ok (.Err n) := by
   have ht : take xs n = .ok (.Err n) := by
     unfold take
-    rw [ite_eq_left (show n > Slice.len xs from h)]
+    rw [ite_eq_left (show n > Slice.len xs by change xs.len.val < n.val; simpa using h)]
   unfold suffix
   rw [ht]
   rfl
@@ -32,8 +32,8 @@ private theorem split_at_exact (xs : Slice Std.U8) (n : Std.Usize)
     (fits : n.val ≤ xs.val.length) :
     ∃ left right, core.slice.Slice.split_at xs n = .ok (left, right) ∧
       left.val = xs.val.take n.val ∧ right.val = xs.val.drop n.val := by
-  rw [core.slice.Slice.split_at, ite_eq_left fits]
-  exact ⟨_, _, rfl, rfl, rfl⟩
+  rw [core.slice.Slice.split_at, dite_eq_left (by simpa using fits)]
+  exact ⟨_, _, rfl, rfl, suffix_eq_drop _ _⟩
 
 theorem take_split (xs : Slice Std.U8) (n : Std.Usize) (fits : n.val ≤ xs.val.length) :
     ∃ left right, take xs n = .ok (.Ok (left, right)) ∧
@@ -41,13 +41,13 @@ theorem take_split (xs : Slice Std.U8) (n : Std.Usize) (fits : n.val ≤ xs.val.
   obtain ⟨left, right, split, hl, hr⟩ := split_at_exact xs n fits
   refine ⟨left, right, ?_, hl, hr⟩
   unfold take
-  rw [ite_eq_right (show ¬ n > xs.len from Nat.not_lt_of_ge fits), split]
+  rw [ite_eq_right (show ¬ n > xs.len from Nat.not_lt_of_ge (by simpa using fits)), split]
   rfl
 
 theorem take_refused (xs : Slice Std.U8) (n : Std.Usize) (short : xs.val.length < n.val) :
     take xs n = .ok (.Err n) := by
   unfold take
-  rw [ite_eq_left (show n > xs.len from short)]
+  rw [ite_eq_left (show n > xs.len by change xs.len.val < n.val; simpa using short)]
 
 theorem take_eq_ok_iff {xs : Slice Std.U8} {n : Std.Usize} {left right : Slice Std.U8} :
     take xs n = .ok (.Ok (left, right)) ↔
@@ -77,7 +77,7 @@ theorem suffix_copy (xs : Slice Std.U8) (n : Std.Usize) (fits : n.val ≤ xs.val
   refine ⟨rest, ?_, hr⟩
   unfold suffix
   rw [split]
-  change (alloc.slice.Slice.to_vec core.clone.CloneU8 rest >>= _) = _
+  simp only [bind_ok, core.result.Result.Insts.CoreOpsTry.branch]
   rw [copied]
   rfl
 
@@ -227,7 +227,7 @@ private theorem body_at_end (input : Slice Std.U8) (total : Std.Usize)
     (past : input.val.length ≤ total.val) :
     lengths_loop.body input total = .ok (.done (.Ok total)) := by
   unfold lengths_loop.body
-  rw [ite_eq_right (show ¬ total < input.len from Nat.not_lt_of_ge past)]
+  rw [ite_eq_right (show ¬ total < input.len from Nat.not_lt_of_ge (by simpa using past))]
 
 private theorem body_at_byte {input : Slice Std.U8} {total : Std.Usize}
     {count : Std.U8} {bytes : List Std.U8} {w : Std.Usize}
@@ -242,7 +242,8 @@ private theorem body_at_byte {input : Slice Std.U8} {total : Std.Usize}
     Nat.sub_pos_iff_lt.mp (nonempty.symm ▸ Nat.succ_pos bytes.length)
   obtain ⟨_, remaining, split, _, hr⟩ := split_at_exact input total (Nat.le_of_lt before)
   unfold lengths_loop.body
-  rw [ite_eq_left (show total < input.len from before), split, bind_ok]
+  rw [ite_eq_left (show total < input.len by change total.val < input.len.val; simpa using before),
+    split, bind_ok]
   change (item_width remaining >>= _) = _
   rw [item_width_cons (hr.trans suffix) width]
   split <;> rfl
@@ -260,7 +261,8 @@ theorem Records.runs {rest : List Std.U8} {error : Option Std.Usize} {steps : Na
     have noBytes := congrArg List.length suffix
     simp only [List.length_drop, List.length_nil] at noBytes
     have past : input.val.length ≤ total.val := Nat.sub_eq_zero_iff_le.mp noBytes
-    have last : total = input.len := UScalar.val_inj (Nat.le_antisymm within past)
+    have last : total = input.len :=
+      UScalar.val_inj ((Nat.le_antisymm within past).trans input.len_val.symm)
     rw [← last]
     exact .done (body_at_end input total past)
   | truncated short width =>

@@ -1,5 +1,7 @@
 module
 public import LoopPrefix.LoopPrefix
+import Aeneas.Bounded.CollectionLaws
+import Aeneas.Bounded.ScalarLaws
 
 public section
 set_option maxRecDepth 4096
@@ -9,38 +11,16 @@ namespace loop_prefix
 
 private theorem len_eq_limit (out : Vec α) (limit : Std.Usize) :
     Vec.len out = limit ↔ out.val.length = limit.val := by
-  cases limit
-  constructor
-  · exact congrArg UScalar.val
-  · intro h
-    cases h
-    rfl
+  rw [← Vec.len_val]
+  exact ⟨congrArg UScalar.val, UScalar.val_inj⟩
 
 private theorem push_eq (out : Vec α) (x : α) (h : out.val.length + 1 < UScalarTy.Usize.size) :
     Vec.push out x = .ok ⟨out.val ++ [x], by simpa using h⟩ := by
-  rw [Vec.push, dite_eq_left h]
+  exact Vec.push_of_lt out x h
 
 private theorem clone_bytes (v : Vec Std.U8) :
     CloneVec.clone core.clone.CloneU8 v = .ok v := by
-  have elements (xs : List Std.U8) : cloneElements core.clone.CloneU8 xs = .ok xs := by
-    induction xs with
-    | nil => rfl
-    | cons x xs ih =>
-      have byte : core.clone.CloneU8.clone x = .ok x := rfl
-      simp only [cloneElements, byte, bind_ok, ih, pure]
-  unfold CloneVec.clone
-  split
-  · rename_i ys h
-    have hValue := Result.ok.inj (h.symm.trans (elements v.val))
-    subst ys
-    cases v
-    rfl
-  · rename_i h
-    rw [elements] at h
-    cases h
-  · rename_i h
-    rw [elements] at h
-    cases h
+  exact CloneVec.clone_eq_self_iff.mpr fun _ _ => rfl
 
 -- The accumulator grows by one in input order, and its length plus the
 -- remaining length stays bounded by the original slice's live length.

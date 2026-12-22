@@ -18,8 +18,10 @@ def Array.to_slice {n : Std.Usize} (a : Array α n) : Slice α :=
 
 theorem Array.to_slice_length {n : Std.Usize} (a : Array α n) :
     a.to_slice.len = n := by
-  cases a
-  cases n
-  simp_all [Slice.len, to_slice]
+  obtain ⟨n, hn⟩ := n
+  obtain ⟨xs, h⟩ := a
+  change xs.length = n at h
+  subst n
+  rfl
 
 end Aeneas.Bounded

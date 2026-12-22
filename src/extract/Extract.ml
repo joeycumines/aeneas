@@ -2500,10 +2500,11 @@ let extract_global_decl_body_gen (span : Meta.span) (ctx : extraction_ctx)
   (* Open the definition boxes (depth=0) *)
   F.pp_open_hvbox fmt 0;
 
-  (* For lean: add the irreducible attribute *)
+  (* Bounded Lean uses ordinary transparent definitions for constants. It
+     does not import the tactic backend's global_simps attribute. *)
   [%sanity_check] span (backend () = Lean || not irreducible);
   let attributes =
-    if is_opaque then []
+    if is_opaque || !Config.lean_bounded then []
     else if backend () = Lean then
       if irreducible then [ "global_simps"; "irreducible" ]
       else [ "global_simps" ]

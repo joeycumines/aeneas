@@ -25,6 +25,7 @@ package «tests» {}
 @[default_target] lean_lib BorrowedArrays
 @[default_target] lean_lib Bounded
 @[default_target] lean_lib BoundedSlices
+@[default_target] lean_lib BoundedStrings
 @[default_target] lean_lib Bst
 @[default_target] lean_lib Builtin
 @[default_target] lean_lib BuiltinAuto

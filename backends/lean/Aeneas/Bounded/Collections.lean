@@ -1,5 +1,6 @@
 module
 public import Aeneas.Bounded.Scalar
+public import Aeneas.Bounded.Skew
 
 @[expose] public section
 namespace Aeneas.Bounded
@@ -17,6 +18,8 @@ structure core.marker.StructuralPartialEq (α : Type u) where
 def core.clone.impls.CloneBool.clone (x : Bool) := x
 def core.clone.impls.CloneU8.clone (x : Std.U8) := x
 def core.clone.impls.CloneU32.clone (x : Std.U32) := x
+def core.clone.impls.CloneI32.clone (x : Std.I32) := x
+def core.clone.impls.CloneUsize.clone (x : Std.Usize) := x
 def core.clone.impls.CloneU64.clone (x : Std.U64) := x
 def core.clone.CloneU8 : core.clone.Clone Std.U8 := ⟨.ok, some ⟨fun _ => rfl⟩⟩
 
@@ -45,19 +48,22 @@ def suffix (xs : List α) : Nat → List α
   | zero => rfl
   | succ n ih => rw [suffix, ih, List.tail_drop]
 
-/-- A canonical reverse view of live storage, so that repeated pushes can
-    share the old prefix. The instance argument keeps list literals usable. -/
+/-- Canonical metadata for live storage. In particular, observing the length
+between two pushes must not force the forward list at every intermediate
+version. The instance argument keeps list literals usable. -/
 class ReverseView (xs : List α) where
-  items : List α
-  correct : items = xs.reverse
+  blocks : Skew.Blocks α
+  correct : blocks = Skew.build xs.reverse
+  count : Nat
+  length : count = xs.length
 deriving DecidableEq, Repr
 
-instance (xs : List α) : ReverseView xs := ⟨_, rfl⟩
+instance (xs : List α) : ReverseView xs := ⟨_, rfl, _, rfl⟩
 
 instance (xs : List α) : Subsingleton (ReverseView xs) where
   allEq a b := by
-    rcases a with ⟨_, rfl⟩
-    rcases b with ⟨_, rfl⟩
+    rcases a with ⟨_, rfl, _, rfl⟩
+    rcases b with ⟨_, rfl, _, rfl⟩
     rfl
 
 /-- A logical view of live elements, not a promise that every such list
@@ -69,31 +75,83 @@ structure Slice (α : Type u) where
   [view : ReverseView val]
 deriving DecidableEq, Repr
 
-def Slice.ofReverse (xs : List α) (h : xs.length < UScalarTy.Usize.size) : Slice α :=
-  @Slice.mk α xs.reverse (by simpa using h) ⟨xs, (List.reverse_reverse xs).symm⟩
+/-- Materialize the forward list only for a consumer that needs it. In
+particular, the proof argument `live` does not compute the new elements. -/
+def Slice.fromIndex (ts : Skew.Blocks α) (n : Nat) {live : List α}
+    (eq : ts = Skew.build live.reverse) (len : n = live.length)
+    (h : n < UScalarTy.Usize.size) : Slice α :=
+  @Slice.mk α (Skew.unpack ts).reverse (by simpa [eq, ← len] using h)
+    ⟨ts, by simp [eq], n, by simp [eq, len]⟩
 
-@[simp] theorem Slice.ofReverse_val (xs : List α) (h) :
-    (Slice.ofReverse xs h).val = xs.reverse := rfl
+@[simp] theorem Slice.fromIndex_val (ts : Skew.Blocks α) (n : Nat) {live : List α}
+    (eq : ts = Skew.build live.reverse) (len h) :
+    (Slice.fromIndex ts n eq len h).val = live := by
+  simp [Slice.fromIndex, eq]
 
-@[simp] theorem Slice.view_items (s : Slice α) : s.view.items = s.val.reverse :=
+@[simp] theorem Slice.view_blocks (s : Slice α) : s.view.blocks = Skew.build s.val.reverse :=
   s.view.correct
 
-def Slice.len (xs : Slice α) : Std.Usize := ⟨xs.val.length, xs.bound⟩
+@[simp] theorem Slice.view_count (s : Slice α) : s.view.count = s.val.length :=
+  s.view.length
+
+def Slice.len (xs : Slice α) : Std.Usize := ⟨xs.view.count, by simpa using xs.bound⟩
+
+@[simp] theorem Slice.len_val (s : Slice α) : s.len.val = s.val.length := s.view.length
 
 def Slice.index_usize (xs : Slice α) (i : Std.Usize) : Result α :=
-  if h : i.val < xs.val.length then
+  if h : i.val < xs.len.val then
     .ok ((suffix xs.val i.val).head (by
       simp only [suffix_eq_drop, ne_eq, List.drop_eq_nil_iff]
-      exact Nat.not_le_of_lt h))
+      exact Nat.not_le_of_lt (xs.len_val ▸ h)))
   else .fail .arrayOutOfBounds
 
+/-- Scalar indexing of a vector and mutable indexing use the persistent
+view. Immutable subslices use `suffix` above: successive offsets then
+share the same input, even when the borrow extends to the frame end. -/
+def Slice.lookup (xs : Slice α) (i : Std.Usize) : Result α :=
+  if i.val < xs.len.val then
+    match Skew.get xs.view.blocks (xs.len.val - 1 - i.val) with
+    | some x => .ok x
+    | none => .fail .arrayOutOfBounds
+  else .fail .arrayOutOfBounds
+
+theorem Slice.lookup_eq (xs : Slice α) (i : Std.Usize) :
+    xs.lookup i = xs.index_usize i := by
+  by_cases h : i.val < xs.val.length
+  · have rev : xs.val.reverse[xs.val.length - 1 - i.val]? = xs.val[i.val]? :=
+      List.getElem?_reverse' (by omega)
+    simp [lookup, index_usize, h, rev]
+  · simp [lookup, index_usize, h]
+
+private theorem reverse_set {xs : List α} {i : Nat} (h : i < xs.length) (x : α) :
+    xs.reverse.set (xs.length - 1 - i) x = (xs.set i x).reverse := by
+  apply List.ext_getElem (by simp)
+  intro j hj hj'
+  simp only [List.length_reverse, List.length_set] at hj
+  rw [List.getElem_set, List.getElem_reverse, List.getElem_reverse, List.getElem_set]
+  simp only [List.length_set]
+  split <;> split <;> first | rfl | omega
+
 def Slice.set (xs : Slice α) (i : Std.Usize) (value : α) : Slice α :=
-  ⟨xs.val.set i.val value, by simpa using xs.bound⟩
+  if h : i.val < xs.len.val then
+    Slice.fromIndex (Skew.set xs.view.blocks (xs.len.val - 1 - i.val) value) xs.len.val
+      (live := xs.val.set i.val value)
+      (by simp only [len_val] at h; simp [reverse_set h]) (by simp) xs.len.bound
+  else xs
+
+@[simp] theorem Slice.set_val (xs : Slice α) (i : Std.Usize) (x : α) :
+    (xs.set i x).val = xs.val.set i.val x := by
+  unfold set
+  split
+  · exact fromIndex_val ..
+  · rename_i h
+    simp only [len_val] at h
+    exact (List.set_eq_of_length_le (Nat.le_of_not_gt h)).symm
 
 /-- Check on taking the loan, not when the backward function runs.
     The borrower cannot resize the borrowed slice. -/
 def Slice.index_mut_usize (xs : Slice α) (i : Std.Usize) : Result (α × (α → Slice α)) := do
-  let x ← xs.index_usize i
+  let x ← xs.lookup i
   return (x, xs.set i)
 
 structure core.slice.index.SliceIndex (α : Type u) (ι : Type v) (β : Type w) where
@@ -101,7 +159,7 @@ structure core.slice.index.SliceIndex (α : Type u) (ι : Type v) (β : Type w) 
   index_mut : Slice α → ι → Result (β × (β → Slice α))
 
 def core.slice.index.SliceIndexUsizeSlice (α : Type u) :
-    core.slice.index.SliceIndex α Std.Usize α := ⟨Slice.index_usize, Slice.index_mut_usize⟩
+    core.slice.index.SliceIndex α Std.Usize α := ⟨Slice.lookup, Slice.index_mut_usize⟩
 
 -- The first unvisited element is always at the head, including following a
 -- break. A mutating `next` returns both the observation and the new iterator.
@@ -127,22 +185,24 @@ namespace alloc.vec
 def Vec.new (α : Type u) : Vec α := ⟨[], by change 0 < UScalarTy.Usize.size; decide⟩
 def Vec.deref (v : Vec α) : Slice α := v
 def Vec.len (v : Vec α) := Slice.len v
-def Vec.is_empty (v : Vec α) : Result Bool := .ok v.val.isEmpty
+def Vec.is_empty (v : Vec α) : Result Bool := .ok (v.len.val == 0)
 def Vec.index (inst : core.slice.index.SliceIndex α ι β) (v : Vec α) (i : ι) := inst.index v i
 def Vec.index_mut (inst : core.slice.index.SliceIndex α ι β) (v : Vec α) (i : ι) :=
   inst.index_mut v i
 
 def Vec.push (v : Vec α) (x : α) : Result (Vec α) :=
-  if h : v.view.items.length + 1 < UScalarTy.Usize.size then
-    .ok (Slice.ofReverse (x :: v.view.items) h)
+  if h : v.len.val + 1 < UScalarTy.Usize.size then
+    .ok (Slice.fromIndex (Skew.push x v.view.blocks) (v.len.val + 1)
+      (live := v.val ++ [x]) (by simp [Skew.build]) (by simp [Vec.len]) h)
   else .fail .maximumSizeExceeded
 
 /-- `Vec::pop` reads the old last element after decrementing the length.
     Consume the reverse view directly so a stack drain shares each tail. -/
 def Vec.pop (v : Vec α) : Result (Option α × Vec α) :=
-  .ok (v.view.items.head?, Slice.ofReverse v.view.items.tail (by
-    rw [Slice.view_items, List.length_tail, List.length_reverse]
-    exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) v.bound))
+  let pair := Skew.pop v.view.blocks
+  .ok (pair.1, Slice.fromIndex pair.2 (v.len.val - 1) (live := v.val.dropLast)
+    (by simp [pair, ← List.tail_reverse]) (by simp [Vec.len])
+    (Nat.lt_of_le_of_lt (Nat.sub_le _ _) v.len.bound))
 
 -- Do not use List.mapM here: element cloning can fail, and the first
 -- failure in forward order is observable.
@@ -192,11 +252,11 @@ def CloneVec.clone (inst : core.clone.Clone α) (v : Vec α) : Result (Vec α) :
 
 def Vec.extend_from_slice (inst : core.clone.Clone α) (v : Vec α) (s : Slice α) :
     Result (Vec α) :=
-  if h : v.view.items.length + s.val.length < UScalarTy.Usize.size then
+  if h : v.len.val + s.len.val < UScalarTy.Usize.size then
     match hc : copyElements inst s.val with
-    | .ok ys => .ok (Slice.ofReverse (ys.reverse ++ v.view.items) (by
-      rw [List.length_append, List.length_reverse, copyElements_length hc, Nat.add_comm]
-      exact h))
+    | .ok ys => .ok (Slice.fromIndex (ys.reverse.foldr Skew.push v.view.blocks)
+        (v.len.val + s.len.val) (live := v.val ++ ys)
+        (by simp [Skew.build_append]) (by simp [Vec.len, copyElements_length hc]) h)
     | .fail e => .fail e
     | .exhausted => .exhausted
   else .fail .maximumSizeExceeded

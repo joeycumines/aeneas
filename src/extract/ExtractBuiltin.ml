@@ -170,7 +170,19 @@ let builtin_types () : Pure.builtin_type_info list =
                   ]);
          };
        ])
-  @ mk_lean_only lean_builtin_types
+  @ mk_lean_only
+      (if !Config.lean_bounded then
+         (* Keep owned UTF-8 in the bounded byte model, not Lean.String. *)
+         let owned = parse_pattern "alloc::string::String" in
+         mk_type "alloc::string::FromUtf8Error" "alloc.string.FromUtf8Error"
+         :: mk_type "core::str::error::Utf8Error" "core.str.error.Utf8Error"
+         :: List.map
+              (fun (ty : Pure.builtin_type_info) ->
+                if ty.rust_name = owned then
+                  { ty with extract_name = "alloc.string.String" }
+                else ty)
+              lean_builtin_types
+       else lean_builtin_types)
 
 let mk_builtin_types_map () =
   NameMatcherMap.of_list
@@ -322,6 +334,10 @@ let builtin_trait_decls_info () =
       mk_trait "core::marker::Copy" ~parent_clauses:[ "cloneInst" ] ();
     ]
   @ mk_lean_only lean_builtin_trait_decls
+  @
+  if !Config.lean_bounded then
+    [ mk_trait "core::str::traits::FromStr" ~methods:[ "from_str" ] () ]
+  else []
 
 let mk_builtin_trait_decls_map () =
   NameMatcherMap.of_list
@@ -409,6 +425,19 @@ let builtin_trait_impls_info () : (pattern * Pure.builtin_trait_impl_info) list
         ~extract_name:(Some "core::clone::CloneBool") ();
     ]
   @ mk_lean_only lean_builtin_trait_impls
+  @ (if !Config.lean_bounded then
+       [
+         fmt "core::cmp::PartialEq<str, str>"
+           ~extract_name:(Some "core.str.traits.PartialEqStr") ();
+         fmt
+           "core::cmp::PartialEq<alloc::string::String, alloc::string::String>"
+           ~extract_name:(Some "alloc.string.PartialEqString") ();
+         fmt "core::cmp::PartialEq<alloc::string::String, str>"
+           ~extract_name:(Some "alloc.string.PartialEqStr") ();
+         fmt "core::clone::Clone<alloc::string::String>"
+           ~extract_name:(Some "alloc.string.CloneString") ();
+       ]
+     else [])
   (* From<INT, bool> *)
   @ List.map
       (fun ty ->
@@ -880,23 +909,77 @@ let mk_builtin_funs () : (pattern * Pure.builtin_fun_info) list =
       @ lean_builtin_funs
       @
       if !Config.lean_bounded then
-        [
-          mk_fun "alloc::vec::{alloc::vec::Vec<@T>}::pop"
-            ~extract_name:(Some "alloc.vec.Vec.pop")
-            ~keep_params:(Some [ true; false ])
-            ();
-          mk_fun "core::option::{core::option::Option<@T>}::as_ref"
-            ~extract_name:(Some "core.option.Option.as_ref") ();
-          mk_fun "core::str::{str}::as_bytes"
-            ~extract_name:(Some "core.str.Str.as_bytes") ();
-          mk_fun
-            "core::option::{core::clone::Clone<core::option::Option<@T>>}::clone"
-            ~extract_name:(Some "core.option.Option.clone") ();
-          mk_fun
-            "core::fmt::{core::fmt::Formatter<'a>}::debug_c_like_enum_write_str"
-            ~extract_name:
-              (Some "core.fmt.Formatter.debug_c_like_enum_write_str") ();
-        ]
+        mk_funs
+          (fun name -> "alloc::string::{alloc::string::String}::" ^ name)
+          (fun name -> "alloc.string.String." ^ name)
+          [
+            (true, "new");
+            (true, "from_utf8");
+            (true, "into_bytes");
+            (true, "as_str");
+            (true, "as_bytes");
+            (true, "len");
+            (true, "is_empty");
+            (true, "push_str");
+          ]
+        @ [
+            mk_fun "core::str::{str}::len"
+              ~extract_name:(Some "core.str.Str.len") ();
+            mk_fun "core::str::converts::from_utf8"
+              ~extract_name:(Some "core.str.converts.from_utf8") ();
+            mk_fun "core::str::{str}::split_at"
+              ~extract_name:(Some "core.str.Str.split_at") ();
+            mk_fun "core::str::{str}::is_empty"
+              ~extract_name:(Some "core.str.Str.is_empty") ();
+            mk_fun "core::str::traits::{core::cmp::PartialEq<str, str>}::eq"
+              ~extract_name:(Some "Str.eq") ();
+            mk_fun
+              "alloc::string::{core::clone::Clone<alloc::string::String>}::clone"
+              ~extract_name:(Some "alloc.string.String.clone") ();
+            mk_fun
+              "alloc::string::{core::convert::From<alloc::string::String, &'a \
+               str>}::from"
+              ~extract_name:(Some "alloc.string.String.from_str") ();
+            mk_fun
+              "alloc::string::{core::ops::deref::Deref<alloc::string::String, \
+               str>}::deref"
+              ~extract_name:(Some "alloc.string.String.deref") ();
+            mk_fun
+              "alloc::string::{core::cmp::PartialEq<alloc::string::String, \
+               alloc::string::String>}::eq"
+              ~extract_name:(Some "alloc.string.String.eq") ();
+            mk_fun
+              "alloc::string::{core::cmp::PartialEq<alloc::string::String, &'a \
+               str>}::eq"
+              ~extract_name:(Some "alloc.string.String.eq_str") ();
+            mk_fun
+              "alloc::string::{core::cmp::PartialEq<alloc::string::String, &'a \
+               str>}::ne"
+              ~extract_name:(Some "alloc.string.String.ne_str") ();
+            mk_fun
+              "alloc::string::{core::cmp::PartialEq<alloc::string::String, \
+               str>}::eq"
+              ~extract_name:(Some "alloc.string.String.eq_slice") ();
+            mk_fun
+              "alloc::string::{core::cmp::PartialEq<alloc::string::String, \
+               str>}::ne"
+              ~extract_name:(Some "alloc.string.String.ne_slice") ();
+            mk_fun "alloc::vec::{alloc::vec::Vec<@T>}::pop"
+              ~extract_name:(Some "alloc.vec.Vec.pop")
+              ~keep_params:(Some [ true; false ])
+              ();
+            mk_fun "core::option::{core::option::Option<@T>}::as_ref"
+              ~extract_name:(Some "core.option.Option.as_ref") ();
+            mk_fun "core::str::{str}::as_bytes"
+              ~extract_name:(Some "core.str.Str.as_bytes") ();
+            mk_fun
+              "core::option::{core::clone::Clone<core::option::Option<@T>>}::clone"
+              ~extract_name:(Some "core.option.Option.clone") ();
+            mk_fun
+              "core::fmt::{core::fmt::Formatter<'a>}::debug_c_like_enum_write_str"
+              ~extract_name:
+                (Some "core.fmt.Formatter.debug_c_like_enum_write_str") ();
+          ]
       else [])
 
 let builtin_funs : unit -> (pattern * Pure.builtin_fun_info) list =

@@ -68,8 +68,6 @@ theorem val_inj {s t : Slice α} (h : s.val = t.val) : s = t := by
 theorem eq_iff_val_eq {s t : Slice α} : s = t ↔ s.val = t.val :=
   ⟨congrArg Slice.val, val_inj⟩
 
-@[simp] theorem len_val (s : Slice α) : s.len.val = s.val.length := rfl
-
 theorem index_usize_eq_ok_iff {s : Slice α} {i : Std.Usize} {x : α} :
     s.index_usize i = .ok x ↔ ∃ h : i.val < s.val.length, s.val[i.val] = x := by
   by_cases h : i.val < s.val.length <;> simp [index_usize, h]
@@ -88,7 +86,7 @@ theorem index_usize_ne_exhausted (s : Slice α) (i : Std.Usize) :
 
 theorem index_mut_usize_of_lt (s : Slice α) (i : Std.Usize) (h : i.val < s.val.length) :
     s.index_mut_usize i = .ok (s.val[i.val], s.set i) := by
-  rw [index_mut_usize, index_usize_of_lt s i h]
+  rw [index_mut_usize, lookup_eq, index_usize_of_lt s i h]
   rfl
 
 theorem index_mut_usize_eq_ok_iff {s : Slice α} {i : Std.Usize} {x : α} {back} :
@@ -96,23 +94,24 @@ theorem index_mut_usize_eq_ok_iff {s : Slice α} {i : Std.Usize} {x : α} {back}
       ∃ h : i.val < s.val.length, s.val[i.val] = x ∧ back = s.set i := by
   by_cases h : i.val < s.val.length
   · simp [index_mut_usize_of_lt s i h, h, eq_comm]
-  · simp [index_mut_usize, index_usize, h]
+  · simp [index_mut_usize, lookup_eq, index_usize, h]
 
 theorem index_mut_usize_eq_fail_iff {s : Slice α} {i : Std.Usize} {e : Error} :
     s.index_mut_usize i = .fail e ↔ s.val.length ≤ i.val ∧ e = .arrayOutOfBounds := by
   by_cases h : i.val < s.val.length <;>
-    simp [index_mut_usize, index_usize, h, ← Nat.not_lt, eq_comm]
+    simp [index_mut_usize, lookup_eq, index_usize, h, ← Nat.not_lt, eq_comm]
 
 theorem index_mut_usize_ne_exhausted (s : Slice α) (i : Std.Usize) :
     s.index_mut_usize i ≠ .exhausted := by
-  by_cases h : i.val < s.val.length <;> simp [index_mut_usize, index_usize, h]
+  by_cases h : i.val < s.val.length <;> simp [index_mut_usize, lookup_eq, index_usize, h]
 
 theorem index_mut_usize_back {s : Slice α} {i : Std.Usize} {x : α} {back}
     (loan : s.index_mut_usize i = .ok (x, back)) (y : α) :
     back x = s ∧ (back y).val.length = s.val.length ∧ (back y).val[i.val]? = some y ∧
       ∀ j, j ≠ i.val → (back y).val[j]? = s.val[j]? := by
   obtain ⟨h, rfl, rfl⟩ := index_mut_usize_eq_ok_iff.mp loan
-  refine ⟨val_inj (List.set_getElem_self h), List.length_set, List.getElem?_set_self h, ?_⟩
+  simp only [eq_iff_val_eq, set_val]
+  refine ⟨List.set_getElem_self h, List.length_set, List.getElem?_set_self h, ?_⟩
   exact fun _ other => List.getElem?_set_ne (Ne.symm other)
 
 end Slice
@@ -164,6 +163,12 @@ theorem clone_eq_self_iff {inst : core.clone.Clone α} {x : Option α} :
 
 end core.option.Option
 
+@[simp] theorem core.clone.impls.CloneI32.clone_eq (x : Std.I32) :
+    core.clone.impls.CloneI32.clone x = x := rfl
+
+@[simp] theorem core.clone.impls.CloneUsize.clone_eq (x : Std.Usize) :
+    core.clone.impls.CloneUsize.clone x = x := rfl
+
 @[simp] theorem core.clone.CloneU8_clone (x : Std.U8) :
     core.clone.CloneU8.clone x = .ok x := rfl
 
@@ -185,7 +190,7 @@ theorem Vec.pop_snoc (v : Vec α) (x : α)
 
 @[simp] theorem Vec.new_val (α : Type u) : (Vec.new α).val = [] := rfl
 @[simp] theorem Vec.deref_eq (v : Vec α) : v.deref = v := rfl
-@[simp] theorem Vec.len_val (v : Vec α) : v.len.val = v.val.length := rfl
+@[simp] theorem Vec.len_val (v : Vec α) : v.len.val = v.val.length := v.view.length
 @[simp] theorem Vec.is_empty_new (α : Type u) : (Vec.new α).is_empty = .ok true := rfl
 
 theorem Vec.len_eq_zero_iff {v : Vec α} :
@@ -194,7 +199,8 @@ theorem Vec.len_eq_zero_iff {v : Vec α} :
 
 theorem Vec.is_empty_eq_ok_iff {v : Vec α} {b : Bool} :
     v.is_empty = .ok b ↔ v.val.isEmpty = b := by
-  simp [Vec.is_empty]
+  simp only [Vec.is_empty, len_val, Result.ok.injEq]
+  cases v.val <;> simp
 
 theorem Vec.is_empty_eq_ok_true_iff {v : Vec α} :
     v.is_empty = .ok true ↔ v.len.val = 0 := by
@@ -211,7 +217,7 @@ theorem Vec.is_empty_eq_ok_false_iff {v : Vec α} :
     v.is_empty ≠ .exhausted := by simp [Vec.is_empty]
 
 @[simp] theorem Vec.index_usize_eq (v : Vec α) (i : Std.Usize) :
-    v.index (core.slice.index.SliceIndexUsizeSlice α) i = v.deref.index_usize i := rfl
+    v.index (core.slice.index.SliceIndexUsizeSlice α) i = v.deref.index_usize i := v.lookup_eq i
 
 @[simp] theorem Vec.index_mut_usize_eq (v : Vec α) (i : Std.Usize) :
     v.index_mut (core.slice.index.SliceIndexUsizeSlice α) i = v.deref.index_mut_usize i := rfl
@@ -421,7 +427,7 @@ theorem Vec.extend_from_slice_eq_ok_iff {inst : core.clone.Clone α} {v out : Ve
       ∃ ys, ClonesTo inst s.val ys ∧ out.val = v.val ++ ys := by
   simp only [← cloneElements_eq_ok_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits]
+  · simp only [extend_from_slice, len_val, Slice.len_val, dite_eq_left fits]
     split
     · simp_all [← copyElements_eq, Slice.eq_iff_val_eq, eq_comm]
     · simp_all [← copyElements_eq]
@@ -435,7 +441,7 @@ theorem Vec.extend_from_slice_eq_fail_iff {inst : core.clone.Clone α} {v : Vec 
       (v.val.length + s.val.length < UScalarTy.Usize.size ∧ CloneStopsAt inst s.val (.fail e)) := by
   rw [← cloneElements_eq_fail_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits, Nat.not_le_of_lt fits,
+  · simp only [extend_from_slice, len_val, Slice.len_val, dite_eq_left fits, Nat.not_le_of_lt fits,
       false_and, false_or]
     split <;> simp_all [← copyElements_eq]
   · simp [extend_from_slice, fits, Nat.le_of_not_gt fits, eq_comm]
@@ -446,7 +452,7 @@ theorem Vec.extend_from_slice_eq_exhausted_iff {inst : core.clone.Clone α} {v :
       v.val.length + s.val.length < UScalarTy.Usize.size ∧ CloneStopsAt inst s.val .exhausted := by
   rw [← cloneElements_eq_exhausted_iff]
   by_cases fits : v.val.length + s.val.length < UScalarTy.Usize.size
-  · simp only [extend_from_slice, Slice.view_items, List.length_reverse, dite_eq_left fits]
+  · simp only [extend_from_slice, len_val, Slice.len_val, dite_eq_left fits]
     split <;> simp_all [← copyElements_eq]
   · simp [extend_from_slice, fits]
 
