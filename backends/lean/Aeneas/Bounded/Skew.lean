@@ -29,11 +29,14 @@ def Block.size : Block α → Nat
 
 abbrev Blocks (α : Type u) := List (Block α)
 
+/-- The short cases are spelled out. A catch-all would store its argument as given, so that
+a stack popped and pushed at the same depth would grow a chain of unevaluated tails. -/
 def push (x : α) : Blocks α → Blocks α
+  | [] => [.leaf x]
+  | [t] => [.leaf x, t]
   | l :: r :: ts =>
     if l.size = r.size then .node l.size x l r :: ts
     else .leaf x :: l :: r :: ts
-  | ts => .leaf x :: ts
 
 def pop : Blocks α → Option α × Blocks α
   | [] => (none, [])
@@ -99,6 +102,8 @@ theorem get_push (x : α) (ts : Blocks α) (i : Nat) :
       | n + 1 => get ts n := by
   unfold push
   split
+  · cases i <;> rfl
+  · cases i <;> rfl
   · rename_i l r tail
     split
     · rename_i eq
@@ -111,7 +116,6 @@ theorem get_push (x : α) (ts : Blocks α) (i : Nat) :
         · simp only [a, ↓reduceIte]
           split <;> split <;> first | rfl | omega | congr 1 <;> omega
     · cases i <;> rfl
-  · cases i <;> rfl
 
 @[simp] theorem get_build (xs : List α) (i : Nat) :
     get (build xs) i = xs[i]? := by

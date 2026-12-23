@@ -1,5 +1,6 @@
 module
 public import Bounded.Bounded
+public import Aeneas.Bounded.ScalarLaws
 
 public section
 set_option maxRecDepth 4096
@@ -30,13 +31,13 @@ theorem default_flag_spec (bytes : Option (Slice Std.U8)) (fallback : Bool) :
 theorem checked_ok (a b : Std.U8) (h : a.val + b.val < UScalarTy.U8.size) :
     checked (.Ok a) b = .ok (.Ok ⟨a.val + b.val, h⟩) := by
   change (UScalar.checked .U8 (a.val + b.val) >>= _) = _
-  rw [UScalar.checked, dite_eq_left h]
+  rw [UScalar.checked_eq, dite_eq_left h]
   rfl
 
 theorem increment_ok (a b : Std.U8) (h : a.val + b.val < UScalarTy.U8.size) :
     increment a b = .ok (a, ⟨a.val + b.val, h⟩) := by
   change (UScalar.checked .U8 (a.val + b.val) >>= _) = _
-  rw [UScalar.checked, dite_eq_left h]
+  rw [UScalar.checked_eq, dite_eq_left h]
   rfl
 
 theorem overflow (a b : Std.U8) (h : UScalarTy.U8.size ≤ a.val + b.val) :
@@ -44,7 +45,7 @@ theorem overflow (a b : Std.U8) (h : UScalarTy.U8.size ≤ a.val + b.val) :
     increment a b = .fail .integerOverflow := by
   have over : (a + b : Result Std.U8) = .fail .integerOverflow := by
     change UScalar.checked .U8 _ = _
-    rw [UScalar.checked, dite_eq_right (Nat.not_lt.mpr h)]
+    rw [UScalar.checked_eq, dite_eq_right (Nat.not_lt.mpr h)]
   simp [checked, increment, over]
 
 @[expose] def permit : Std.U8 := ⟨1, by decide⟩

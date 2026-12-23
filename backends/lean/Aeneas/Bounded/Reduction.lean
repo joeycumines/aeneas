@@ -67,4 +67,22 @@ private def rows : Nat → Result (Vec Nat)
 
 theorem edited : rows 512 = .ok ⟨512 :: (List.range 512).tail, by decide +kernel⟩ := by
   exact Eq.refl (rows 512)
+
+-- A parser's stack: pop the open container, extend it and push it back, so the
+-- depth never changes. Each step must cost the same however many went before.
+-- The budget holds only while that is so: at this length, a stack that keeps
+-- unevaluated tails exceeds it.
+private def fill : Nat → Vec (Vec Nat) → Result (Vec (Vec Nat))
+  | 0, stack => .ok stack
+  | n + 1, stack => do
+    let (top, rest) ← stack.pop
+    match top with
+    | none => .ok rest
+    | some items => fill n (← rest.push (← items.push n))
+
+set_option maxHeartbeats 10000 in
+theorem filled : (match (Vec.new (Vec Nat)).push (Vec.new Nat) >>= fill 4096 with
+    | .ok stack => stack.val.map (·.val) == [(List.range 4096).reverse]
+    | _ => false) = true := by
+  decide +kernel
 end Reduction

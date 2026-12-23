@@ -1,5 +1,6 @@
 module
 public import LoopExits.LoopExits
+public import Aeneas.Bounded.ScalarLaws
 
 @[expose] public section
 open Aeneas.Bounded
@@ -79,12 +80,12 @@ private theorem sum_result_unique {total finish r s}
 private theorem add_ok (a b : Std.U8) (h : a.val + b.val < 256) :
     (a + b : Result Std.U8) = .ok ⟨a.val + b.val, h⟩ := by
   change UScalar.checked .U8 _ = _
-  exact dite_eq_left h
+  exact (UScalar.checked_eq ..).trans (dite_eq_left h)
 
 private theorem add_overflow (a b : Std.U8) (h : 256 ≤ a.val + b.val) :
     (a + b : Result Std.U8) = .fail .integerOverflow := by
   change UScalar.checked .U8 _ = _
-  exact dite_eq_right (Nat.not_lt.mpr h)
+  exact (UScalar.checked_eq ..).trans (dite_eq_right (Nat.not_lt.mpr h))
 
 /-- The final `next` counts as a step. This budget is a `Nat`, so the largest
     modeled slice still has room for that step. -/
