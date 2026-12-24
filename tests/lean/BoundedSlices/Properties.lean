@@ -33,7 +33,7 @@ private theorem split_at_exact (xs : Slice Std.U8) (n : Std.Usize)
     ∃ left right, core.slice.Slice.split_at xs n = .ok (left, right) ∧
       left.val = xs.val.take n.val ∧ right.val = xs.val.drop n.val := by
   rw [core.slice.Slice.split_at, dite_eq_left (by simpa using fits)]
-  exact ⟨_, _, rfl, rfl, suffix_eq_drop _ _⟩
+  exact ⟨_, _, rfl, rfl, Slice.rest_val ..⟩
 
 theorem take_split (xs : Slice Std.U8) (n : Std.Usize) (fits : n.val ≤ xs.val.length) :
     ∃ left right, take xs n = .ok (.Ok (left, right)) ∧

@@ -54,6 +54,21 @@ theorem drained : (build 512 >>= drain 513) =
     .ok (((List.range 512).reverse.map some) ++ [none], Vec.new Nat) := by
   exact Eq.refl (build 512 >>= drain 513)
 
+-- A parser's cursor: read the first element, then borrow what follows it. Each
+-- borrow is made from the one before, down to the empty slice at the end.
+private def consume : Nat → Slice Nat → Result (List Nat × Slice Nat)
+  | 0, xs => .ok ([], xs)
+  | n + 1, xs => do
+    let x ← xs.index_usize ⟨0, by decide⟩
+    let (_, rest) ← core.slice.Slice.split_at xs ⟨1, by decide⟩
+    let (seen, last) ← consume n rest
+    return (x :: seen, last)
+
+theorem consumed : (build 512 >>= consume 512) = .ok (List.range 512, Vec.new Nat) := by
+  exact Eq.refl (build 512 >>= consume 512)
+
+example : (build 512 >>= consume 513) = .fail .arrayOutOfBounds := rfl
+
 -- A growing row arena: immediately update each new row, then edit the
 -- first row without rebuilding all its successors. Check the entire arena.
 private def rows : Nat → Result (Vec Nat)
