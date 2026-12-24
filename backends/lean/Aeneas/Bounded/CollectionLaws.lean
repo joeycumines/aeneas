@@ -81,8 +81,7 @@ theorem index_usize_eq_fail_iff {s : Slice α} {i : Std.Usize} {e : Error} :
 
 theorem index_usize_ne_exhausted (s : Slice α) (i : Std.Usize) :
     s.index_usize i ≠ .exhausted := by
-  unfold index_usize
-  split <;> intro h <;> cases h
+  by_cases h : i.val < s.val.length <;> simp [index_usize, h]
 
 theorem index_mut_usize_of_lt (s : Slice α) (i : Std.Usize) (h : i.val < s.val.length) :
     s.index_mut_usize i = .ok (s.val[i.val], s.set i) := by

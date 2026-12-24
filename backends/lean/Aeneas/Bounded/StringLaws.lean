@@ -251,12 +251,12 @@ theorem core.str.Str.split_spec (s : Str) (i : Std.Usize) (valid : Utf8Valid s.b
   by_cases fit : i.val ≤ s.bytes.len.val
   · rw [dite_eq_left fit]
     rw [Slice.len_val] at fit
-    simp only [Slice.window_val, suffix_eq_drop]
+    simp only [Slice.rest_val]
     split
     · rename_i bad
       exact .inr ⟨fun h => Bool.eq_false_iff.mp h.2 bad, rfl⟩
     · rename_i good
-      exact .inl ⟨⟨fit, Bool.eq_false_iff.mpr good⟩, _, _, rfl, rfl, rfl⟩
+      exact .inl ⟨⟨fit, Bool.eq_false_iff.mpr good⟩, _, _, rfl, rfl, by simp⟩
   · rw [dite_eq_right fit]
     rw [Slice.len_val] at fit
     exact .inr ⟨fun h => fit h.1, rfl⟩

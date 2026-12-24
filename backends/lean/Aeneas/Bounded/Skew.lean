@@ -162,4 +162,151 @@ theorem set_push_succ (x y : α) (ts : Blocks α) (i : Nat) :
   | cons a xs ih =>
     cases i <;> simp [build, set_push_zero, set_push_succ, ih]
 
+/-! ## Dropping from the front
+
+An index of a list whose first element is the newest one. Dropping elements then leaves the
+canonical index of the rest: undoing pushes, but a whole branch at a time. -/
+
+noncomputable def Block.skip (t : Block α) : Nat → Blocks α → Blocks α :=
+  Block.rec (fun x i ts => match i with | 0 => .leaf x :: ts | _ + 1 => ts)
+    (fun h x l r left right i ts => match i with
+      | 0 => .node h x l r :: ts
+      | i + 1 => if i < h then left i (r :: ts) else right (Nat.sub i h) ts) t
+
+noncomputable def skip (ts : Blocks α) : Nat → Blocks α :=
+  List.rec (fun _ => []) (fun t ts next i =>
+    if i < t.size then t.skip i ts else next (Nat.sub i t.size)) ts
+
+theorem skip_cons (t : Block α) (ts : Blocks α) (i : Nat) :
+    skip (t :: ts) i = if i < t.size then t.skip i ts else skip ts (i - t.size) := rfl
+
+theorem Block.skip_node (h : Nat) (x : α) (l r : Block α) (i : Nat) (ts : Blocks α) :
+    (Block.node h x l r).skip (i + 1) ts = if i < h then l.skip i (r :: ts) else r.skip (i - h) ts :=
+  rfl
+
+theorem skip_zero (ts : Blocks α) : skip ts 0 = ts := by
+  cases ts with
+  | nil => rfl
+  | cons t ts => cases t <;> rfl
+
+theorem skip_push (x : α) (ts : Blocks α) (i : Nat) : skip (push x ts) (i + 1) = skip ts i := by
+  match ts with
+  | [] | [_] => rfl
+  | l :: r :: ts =>
+    by_cases same : l.size = r.size
+    · rw [push, ite_eq_left same]
+      simp only [skip_cons, size_node, Block.skip_node, Nat.succ_lt_succ_iff, same]
+      by_cases a : i < r.size
+      · simp [a, show i < r.size + r.size by omega]
+      · by_cases b : i - r.size < r.size
+        · simp [a, b, show i < r.size + r.size by omega]
+        · simp [a, b, show ¬ i < r.size + r.size by omega,
+            show i - (r.size + r.size) = i - r.size - r.size by omega]
+    · rw [push, ite_eq_right same]
+      rfl
+
+@[simp] theorem skip_build (xs : List α) (i : Nat) : skip (build xs) i = build (xs.drop i) := by
+  induction xs generalizing i with
+  | nil => cases i <;> rfl
+  | cons x xs ih =>
+    cases i with
+    | zero => rw [skip_zero, List.drop_zero]
+    | succ i => rw [build, skip_push, ih, List.drop_succ_cons]
+
+def Block.dropped : Block α → Nat → Blocks α → Blocks α
+  | .leaf x, 0, ts => .leaf x :: ts
+  | .leaf _, _ + 1, ts => ts
+  | .node h x l r, 0, ts => .node h x l r :: ts
+  | .node h _ l r, i + 1, ts => if i < h then l.dropped i (r :: ts) else r.dropped (i - h) ts
+
+@[csimp] theorem Block.skip_eq_dropped : @Block.skip = @Block.dropped := by
+  funext α t i ts
+  induction t generalizing i ts with
+  | leaf x => cases i <;> rfl
+  | node h x l r left right =>
+    cases i with
+    | zero => rfl
+    | succ i => rw [Block.skip_node, left, right, Block.dropped]
+
+def dropped : Blocks α → Nat → Blocks α
+  | [], _ => []
+  | t :: ts, i => if i < t.size then t.dropped i ts else dropped ts (i - t.size)
+
+@[csimp] theorem skip_eq_dropped : @skip = @dropped := by
+  funext α ts i
+  induction ts generalizing i with
+  | nil => rfl
+  | cons t ts ih => rw [skip_cons, ih, Block.skip_eq_dropped, dropped]
+
+/-- Front to back, one element at a time. -/
+noncomputable def Block.spread (t : Block α) : List α → List α :=
+  Block.rec (fun x rest => x :: rest) (fun _ x _ _ left right rest => x :: left (right rest)) t
+
+noncomputable def spread (ts : Blocks α) : List α := List.rec [] (fun t _ rest => t.spread rest) ts
+
+@[csimp] theorem Block.spread_eq_emit : @Block.spread = @Block.emit := by
+  funext α t rest
+  induction t generalizing rest with
+  | leaf x => rfl
+  | node h x l r left right =>
+    change x :: l.spread (r.spread rest) = _
+    rw [left, right, Block.emit]
+
+@[csimp] theorem spread_eq_unpack : @spread = @unpack := by
+  funext α ts
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    change t.spread (spread ts) = _
+    rw [ih, Block.spread_eq_emit, unpack]
+
+@[simp] theorem spread_build (xs : List α) : spread (build xs) = xs := by
+  rw [spread_eq_unpack, unpack_build]
+
+noncomputable def reverse (xs : List α) : List α → List α :=
+  List.rec (fun rest => rest) (fun x _ next rest => next (x :: rest)) xs
+
+@[csimp] theorem reverse_eq_reverseAux : @reverse = @List.reverseAux := by
+  funext α xs rest
+  induction xs generalizing rest with
+  | nil => rfl
+  | cons x xs ih => exact ih _
+
+/-- Push each element in turn, evaluating the index before the next. -/
+noncomputable def pushAll (xs : List α) : Blocks α → Blocks α :=
+  List.rec (fun ts => ts) (fun x _ next ts => match push x ts with
+    | [] => next []
+    | t :: ts => next (t :: ts)) xs
+
+theorem pushAll_cons (x : α) (xs : List α) (ts : Blocks α) :
+    pushAll (x :: xs) ts = pushAll xs (push x ts) := by
+  change (match push x ts with | [] => pushAll xs [] | t :: ts => pushAll xs (t :: ts)) = _
+  split <;> simp only [*]
+
+def pushEach : List α → Blocks α → Blocks α
+  | [], ts => ts
+  | x :: xs, ts => pushEach xs (push x ts)
+
+@[csimp] theorem pushAll_eq_pushEach : @pushAll = @pushEach := by
+  funext α xs ts
+  induction xs generalizing ts with
+  | nil => rfl
+  | cons x xs ih => rw [pushAll_cons, ih]; rfl
+
+theorem pushAll_build (xs ys : List α) :
+    pushAll xs (build ys) = build (xs.reverse ++ ys) := by
+  induction xs generalizing ys with
+  | nil => rfl
+  | cons x xs ih => rw [pushAll_cons, ← build, ih]; simp
+
+/-- `build`, from the last element to the first. -/
+noncomputable def index (xs : List α) : Blocks α := pushAll (reverse xs []) []
+
+@[csimp] theorem index_eq_build : @index = @build := by
+  funext α xs
+  rw [index, reverse_eq_reverseAux]
+  exact (pushAll_build _ []).trans (by simp)
+
+theorem index_eq (xs : List α) : index xs = build xs := by rw [index_eq_build]
+
 end Aeneas.Bounded.Skew

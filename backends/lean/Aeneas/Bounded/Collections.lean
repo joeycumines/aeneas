@@ -37,17 +37,6 @@ def core.option.Option.clone (inst : core.clone.Clone α) (x : Option α) : Resu
   | none => .ok none
   | some y => do return some (← inst.clone y)
 
-/-- Successive splits at increasing offsets share the reductions of earlier
-    suffixes. Keep the list fixed in the recursive call. -/
-def suffix (xs : List α) : Nat → List α
-  | 0 => xs
-  | n + 1 => (suffix xs n).tail
-
-@[simp] theorem suffix_eq_drop (xs : List α) (n : Nat) : suffix xs n = xs.drop n := by
-  induction n with
-  | zero => rfl
-  | succ n ih => rw [suffix, ih, List.tail_drop]
-
 /-- Canonical metadata for live storage. In particular, observing the length
 between two pushes must not force the forward list at every intermediate
 version. The instance argument keeps list literals usable. -/
@@ -56,14 +45,18 @@ class ReverseView (xs : List α) where
   correct : blocks = Skew.build xs.reverse
   count : Nat
   length : count = xs.length
+  /-- The index of the list itself: here the first element is the newest one. A borrow of the rest
+      of a slice drops the elements before it from this index, without a walk from the front. -/
+  ahead : Skew.Blocks α
+  leads : ahead = Skew.build xs
 deriving DecidableEq, Repr
 
-instance (xs : List α) : ReverseView xs := ⟨_, rfl, _, rfl⟩
+instance (xs : List α) : ReverseView xs := ⟨_, rfl, _, rfl, _, Skew.index_eq xs⟩
 
 instance (xs : List α) : Subsingleton (ReverseView xs) where
   allEq a b := by
-    rcases a with ⟨_, rfl, _, rfl⟩
-    rcases b with ⟨_, rfl, _, rfl⟩
+    rcases a with ⟨_, rfl, _, rfl, _, rfl⟩
+    rcases b with ⟨_, rfl, _, rfl, _, rfl⟩
     rfl
 
 /-- A logical view of live elements, not a promise that every such list
@@ -76,17 +69,29 @@ structure Slice (α : Type u) where
 deriving DecidableEq, Repr
 
 /-- Materialize the forward list only for a consumer that needs it. In
-particular, the proof argument `live` does not compute the new elements. -/
+particular, the proof argument `live` does not compute the new elements. The index and the length
+are evaluated first: stored as computations, they would keep the vector they were computed from,
+and with it every earlier one. -/
 def Slice.fromIndex (ts : Skew.Blocks α) (n : Nat) {live : List α}
     (eq : ts = Skew.build live.reverse) (len : n = live.length)
     (h : n < UScalarTy.Usize.size) : Slice α :=
-  @Slice.mk α (Skew.unpack ts).reverse (by simpa [eq, ← len] using h)
-    ⟨ts, by simp [eq], n, by simp [eq, len]⟩
+  match ts, n, eq, len, h with
+  | [], 0, eq, len, h => make [] 0 eq len h
+  | [], n + 1, eq, len, h => make [] n.succ eq len h
+  | t :: ts, 0, eq, len, h => make (t :: ts) 0 eq len h
+  | t :: ts, n + 1, eq, len, h => make (t :: ts) n.succ eq len h
+where
+  make (ts : Skew.Blocks α) (n : Nat) {live : List α} (eq : ts = Skew.build live.reverse)
+      (len : n = live.length) (h : n < UScalarTy.Usize.size) : Slice α :=
+    @Slice.mk α (Skew.unpack ts).reverse (by simpa [eq, ← len] using h)
+      ⟨ts, by simp [eq], n, by simp [eq, len], _, Skew.index_eq _⟩
 
 @[simp] theorem Slice.fromIndex_val (ts : Skew.Blocks α) (n : Nat) {live : List α}
     (eq : ts = Skew.build live.reverse) (len h) :
     (Slice.fromIndex ts n eq len h).val = live := by
-  simp [Slice.fromIndex, eq]
+  have made : (fromIndex.make ts n eq len h).val = live := by simp [fromIndex.make, eq]
+  refine Eq.trans (congrArg Slice.val ?_) made
+  cases ts <;> cases n <;> rfl
 
 @[simp] theorem Slice.view_blocks (s : Slice α) : s.view.blocks = Skew.build s.val.reverse :=
   s.view.correct
@@ -94,20 +99,22 @@ def Slice.fromIndex (ts : Skew.Blocks α) (n : Nat) {live : List α}
 @[simp] theorem Slice.view_count (s : Slice α) : s.view.count = s.val.length :=
   s.view.length
 
+@[simp] theorem Slice.view_ahead (s : Slice α) : s.view.ahead = Skew.build s.val :=
+  s.view.leads
+
 def Slice.len (xs : Slice α) : Std.Usize := ⟨xs.view.count, by simpa using xs.bound⟩
 
 @[simp] theorem Slice.len_val (s : Slice α) : s.len.val = s.val.length := s.view.length
 
 def Slice.index_usize (xs : Slice α) (i : Std.Usize) : Result α :=
-  if h : i.val < xs.len.val then
-    .ok ((suffix xs.val i.val).head (by
-      simp only [suffix_eq_drop, ne_eq, List.drop_eq_nil_iff]
-      exact Nat.not_le_of_lt (xs.len_val ▸ h)))
+  if i.val < xs.len.val then
+    match Skew.get xs.view.ahead i.val with
+    | some x => .ok x
+    | none => .fail .arrayOutOfBounds
   else .fail .arrayOutOfBounds
 
-/-- Scalar indexing of a vector and mutable indexing use the persistent
-view. Immutable subslices use `suffix` above: successive offsets then
-share the same input, even when the borrow extends to the frame end. -/
+/-- Scalar indexing of a vector and mutable indexing use the index that a push extends. Borrowed
+slices use the one above, which a borrow of the rest of a slice carries along. -/
 def Slice.lookup (xs : Slice α) (i : Std.Usize) : Result α :=
   if i.val < xs.len.val then
     match Skew.get xs.view.blocks (xs.len.val - 1 - i.val) with

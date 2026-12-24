@@ -10,17 +10,27 @@ def core.slice.Slice.is_empty (xs : Slice α) : Result Bool := .ok xs.val.isEmpt
 does not force `take` or the suffix. -/
 def Slice.window (xs : List α) (n : Nat) (eq : n = xs.length)
     (h : n < UScalarTy.Usize.size) : Slice α :=
-  @Slice.mk α xs (eq ▸ h) ⟨_, rfl, n, eq⟩
+  @Slice.mk α xs (eq ▸ h) ⟨_, rfl, n, eq, _, Skew.index_eq xs⟩
 
 @[simp] theorem Slice.window_val (xs : List α) (n eq h) :
     (Slice.window xs n eq h).val = xs := rfl
+
+/-- A borrow that reaches the end of a slice, given by the index of its elements. -/
+def Slice.rest (ts : Skew.Blocks α) (n : Nat) {live : List α} (leads : ts = Skew.build live)
+    (eq : n = live.length) (h : n < UScalarTy.Usize.size) : Slice α :=
+  @Slice.mk α (Skew.spread ts) (by simpa [leads, ← eq] using h)
+    ⟨_, rfl, n, by simp [leads, eq], ts, by simp [leads]⟩
+
+@[simp] theorem Slice.rest_val (ts : Skew.Blocks α) (n : Nat) {live : List α}
+    (leads : ts = Skew.build live) (eq h) : (Slice.rest ts n leads eq h).val = live := by
+  simp [Slice.rest, leads]
 
 def core.slice.Slice.split_at (xs : Slice α) (i : Std.Usize) : Result (Slice α × Slice α) :=
   if h : i.val ≤ xs.len.val then
     .ok (Slice.window (xs.val.take i.val) i.val (by
             rw [List.length_take, Nat.min_eq_left (xs.len_val ▸ h)]) i.bound,
-         Slice.window (suffix xs.val i.val) (xs.len.val - i.val) (by simp)
-            (Nat.lt_of_le_of_lt (Nat.sub_le _ _) xs.len.bound))
+         Slice.rest (Skew.skip xs.view.ahead i.val) (xs.len.val - i.val) (live := xs.val.drop i.val)
+            (by simp) (by simp) (Nat.lt_of_le_of_lt (Nat.sub_le _ _) xs.len.bound))
   else .fail .arrayOutOfBounds
 
 theorem split_at_spec (xs : Slice α) (i : Std.Usize) (h : i.val ≤ xs.val.length) :
