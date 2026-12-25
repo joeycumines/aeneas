@@ -6,8 +6,16 @@ namespace Aeneas.Bounded
 
 def core.slice.Slice.is_empty (xs : Slice α) : Result Bool := .ok xs.val.isEmpty
 
+unsafe def Layout.windowProved (xs : List α) (n : Nat) (_ : n = xs.length)
+    (_ : n < UScalarTy.Usize.size) : Slice α := window xs n
+
+unsafe def Layout.restProved (ts : Skew.Blocks α) (n : Nat) {live : List α}
+    (_ : ts = Skew.build live) (_ : n = live.length) (_ : n < UScalarTy.Usize.size) :
+    Slice α := rest ts n
+
 /-- A borrow changes the bounds, not the contents. Querying either length
 does not force `take` or the suffix. -/
+@[implemented_by Layout.windowProved]
 def Slice.window (xs : List α) (n : Nat) (eq : n = xs.length)
     (h : n < UScalarTy.Usize.size) : Slice α :=
   @Slice.mk α xs (eq ▸ h) ⟨_, rfl, n, eq, _, Skew.index_eq xs⟩
@@ -16,6 +24,7 @@ def Slice.window (xs : List α) (n : Nat) (eq : n = xs.length)
     (Slice.window xs n eq h).val = xs := rfl
 
 /-- A borrow that reaches the end of a slice, given by the index of its elements. -/
+@[implemented_by Layout.restProved]
 def Slice.rest (ts : Skew.Blocks α) (n : Nat) {live : List α} (leads : ts = Skew.build live)
     (eq : n = live.length) (h : n < UScalarTy.Usize.size) : Slice α :=
   @Slice.mk α (Skew.spread ts) (by simpa [leads, ← eq] using h)
@@ -25,6 +34,21 @@ def Slice.rest (ts : Skew.Blocks α) (n : Nat) {live : List α} (leads : ts = Sk
     (leads : ts = Skew.build live) (eq h) : (Slice.rest ts n leads eq h).val = live := by
   simp [Slice.rest, leads]
 
+/-- The left part reads its own elements from the index (`Skew.prefix_build`), and the right one
+shares those of `xs`. A parser that keeps borrowing pieces of its input copies only the pieces. -/
+unsafe def Layout.splitAt (xs : Slice α) (i : Std.Usize) : Result (Slice α × Slice α) :=
+  let whole : Owned α := unsafeCast xs
+  let n := whole.view.count
+  if i.val ≤ n then
+    let left : Thunk (List α) := ⟨fun _ => Skew.prefix whole.view.ahead.get i.val⟩
+    let right : Thunk (List α) := ⟨fun _ => whole.val.get.drop i.val⟩
+    .ok (unsafeCast (Owned.mk left ⟨⟨fun _ => Skew.build left.get.reverse⟩, i.val,
+          ⟨fun _ => Skew.build left.get⟩⟩),
+         unsafeCast (Owned.mk right ⟨⟨fun _ => Skew.build right.get.reverse⟩, n - i.val,
+          ⟨fun _ => Skew.skip whole.view.ahead.get i.val⟩⟩))
+  else .fail .arrayOutOfBounds
+
+@[implemented_by Layout.splitAt]
 def core.slice.Slice.split_at (xs : Slice α) (i : Std.Usize) : Result (Slice α × Slice α) :=
   if h : i.val ≤ xs.len.val then
     .ok (Slice.window (xs.val.take i.val) i.val (by

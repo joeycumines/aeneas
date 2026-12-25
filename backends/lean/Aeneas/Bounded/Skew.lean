@@ -238,6 +238,92 @@ def dropped : Blocks α → Nat → Blocks α
   | nil => rfl
   | cons t ts ih => rw [skip_cons, ih, Block.skip_eq_dropped, dropped]
 
+/-! ## Reading a prefix
+
+Only the elements that are asked for, so that a short borrow deep in a long slice costs what it
+shows and not what precedes it or follows it. -/
+
+def Block.prefix : Block α → Nat → List α
+  | _, 0 => []
+  | .leaf x, _ + 1 => [x]
+  | .node h x l r, n + 1 => x :: if n ≤ h then l.prefix n else l.emit (r.prefix (n - h))
+
+def «prefix» : Blocks α → Nat → List α
+  | [], _ => []
+  | t :: ts, n => if n ≤ t.size then t.prefix n else t.emit («prefix» ts (n - t.size))
+
+/-- Every subtree has the size that its parent records. -/
+def Block.Sized : Block α → Prop
+  | .leaf _ => True
+  | .node h _ l r => l.size = h ∧ r.size = h ∧ l.Sized ∧ r.Sized
+
+theorem Block.emit_eq (t : Block α) (rest : List α) : t.emit rest = t.emit [] ++ rest := by
+  induction t generalizing rest with
+  | leaf x => rfl
+  | node h x l r left right => rw [emit, emit, left, right, left (r.emit [])]; simp
+
+theorem Block.length_emit (t : Block α) (sized : t.Sized) : (t.emit []).length = t.size := by
+  induction t with
+  | leaf x => rfl
+  | node h x l r left right =>
+    obtain ⟨hl, hr, sl, sr⟩ := sized
+    rw [emit, emit_eq]
+    simp [left sl, right sr, hl, hr]
+
+theorem Block.prefix_eq (t : Block α) (n : Nat) (sized : t.Sized) :
+    t.prefix n = (t.emit []).take n := by
+  induction t generalizing n with
+  | leaf x => cases n <;> simp [Block.prefix, emit]
+  | node h x l r left right =>
+    obtain ⟨hl, hr, sl, sr⟩ := sized
+    cases n with
+    | zero => rfl
+    | succ n =>
+      have len := l.length_emit sl
+      rw [Block.prefix, emit, List.take_succ_cons, l.emit_eq (r.emit []), List.take_append, len, hl]
+      split
+      · rename_i le
+        rw [left n sl, Nat.sub_eq_zero_of_le le]; simp
+      · rename_i gt
+        rw [l.emit_eq, right _ sr, List.take_of_length_le (l := l.emit []) (by rw [len, hl]; omega)]
+
+theorem sized_push (x : α) (ts : Blocks α) (sized : ∀ t ∈ ts, t.Sized) :
+    ∀ t ∈ push x ts, t.Sized := by
+  unfold push
+  split
+  · simp [Block.Sized]
+  · simpa [Block.Sized] using sized
+  · rename_i l r tail
+    simp only [List.mem_cons, forall_eq_or_imp] at sized
+    split
+    · rename_i same
+      simp only [List.mem_cons, forall_eq_or_imp]
+      exact ⟨⟨rfl, same.symm, sized.1, sized.2.1⟩, sized.2.2⟩
+    · simp only [List.mem_cons, forall_eq_or_imp]
+      exact ⟨trivial, sized⟩
+
+theorem sized_build (xs : List α) : ∀ t ∈ build xs, t.Sized := by
+  induction xs with
+  | nil => simp [build]
+  | cons x xs ih => exact sized_push x _ ih
+
+theorem prefix_eq (ts : Blocks α) (n : Nat) (sized : ∀ t ∈ ts, t.Sized) :
+    «prefix» ts n = (unpack ts).take n := by
+  induction ts generalizing n with
+  | nil => simp [«prefix», unpack]
+  | cons t ts ih =>
+    simp only [List.mem_cons, forall_eq_or_imp] at sized
+    have len := t.length_emit sized.1
+    rw [«prefix», unpack, t.emit_eq (unpack ts), List.take_append, len]
+    split
+    · rename_i le
+      rw [t.prefix_eq n sized.1, Nat.sub_eq_zero_of_le le]; simp
+    · rename_i gt
+      rw [t.emit_eq, ih _ sized.2, List.take_of_length_le (l := t.emit []) (by omega)]
+
+theorem prefix_build (xs : List α) (n : Nat) : «prefix» (build xs) n = xs.take n := by
+  rw [prefix_eq _ _ (sized_build xs), unpack_build]
+
 /-- Front to back, one element at a time. -/
 noncomputable def Block.spread (t : Block α) : List α → List α :=
   Block.rec (fun x rest => x :: rest) (fun _ x _ _ left right rest => x :: left (right rest)) t

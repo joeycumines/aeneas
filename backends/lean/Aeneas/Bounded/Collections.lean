@@ -51,7 +51,7 @@ class ReverseView (xs : List α) where
   leads : ahead = Skew.build xs
 deriving DecidableEq, Repr
 
-instance (xs : List α) : ReverseView xs := ⟨_, rfl, _, rfl, _, Skew.index_eq xs⟩
+instance instReverseView (xs : List α) : ReverseView xs := ⟨_, rfl, _, rfl, _, Skew.index_eq xs⟩
 
 instance (xs : List α) : Subsingleton (ReverseView xs) where
   allEq a b := by
@@ -68,10 +68,96 @@ structure Slice (α : Type u) where
   [view : ReverseView val]
 deriving DecidableEq, Repr
 
+/-! ## The compiled representation
+
+The kernel evaluates a field when something needs it. Compiled code evaluates every field when it
+builds a value, so a sequence of pushes would build the forward list and both indices of each
+intermediate vector, in quadratic time. Compiled code therefore keeps them as thunks.
+
+Only the layout differs. The definitions above, and everything proved about them, are what they
+would be without this section. The code generator replaces each projection by the function below
+that reads the layout, and each function that builds a slice by one that writes it. It does not
+replace a `match` on a slice or on its view, which would read the fields as they are declared:
+an executable has to be checked for those with `Aeneas.Bounded.Layout.check`. -/
+
+namespace Layout
+
+structure View (α : Type u) where
+  blocks : Thunk (Skew.Blocks α)
+  count : Nat
+  ahead : Thunk (Skew.Blocks α)
+
+structure Owned (α : Type u) where
+  val : Thunk (List α)
+  view : View α
+
+@[instance_reducible] unsafe def viewOf (xs : List α) : ReverseView xs :=
+  unsafeCast (View.mk ⟨fun _ => Skew.build xs.reverse⟩ xs.length ⟨fun _ => Skew.build xs⟩)
+
+@[instance_reducible] unsafe def makeView (xs : List α) (blocks : Skew.Blocks α) (_ : blocks = Skew.build xs.reverse)
+    (count : Nat) (_ : count = xs.length) (ahead : Skew.Blocks α) (_ : ahead = Skew.build xs) :
+    ReverseView xs :=
+  unsafeCast (View.mk (.pure blocks) count (.pure ahead))
+
+unsafe def blocksOf (xs : List α) (v : ReverseView xs) : Skew.Blocks α :=
+  (unsafeCast v : View α).blocks.get
+unsafe def countOf (xs : List α) (v : ReverseView xs) : Nat := (unsafeCast v : View α).count
+unsafe def aheadOf (xs : List α) (v : ReverseView xs) : Skew.Blocks α :=
+  (unsafeCast v : View α).ahead.get
+
+unsafe def make (val : List α) (_ : val.length < UScalarTy.Usize.size) (view : ReverseView val) :
+    Slice α :=
+  unsafeCast (Owned.mk (.pure val) (unsafeCast view))
+unsafe def valOf (s : Slice α) : List α := (unsafeCast s : Owned α).val.get
+@[instance_reducible] unsafe def viewOfSlice (s : Slice α) : ReverseView s.val :=
+  unsafeCast (unsafeCast s : Owned α).view
+
+@[implemented_by blocksOf] def blocks (xs : List α) (v : ReverseView xs) := v.blocks
+@[implemented_by countOf] def count (xs : List α) (v : ReverseView xs) := v.count
+@[implemented_by aheadOf] def ahead (xs : List α) (v : ReverseView xs) := v.ahead
+@[implemented_by valOf] def val (s : Slice α) := s.val
+@[implemented_by viewOfSlice, instance_reducible] def view (s : Slice α) : ReverseView s.val := s.view
+
+@[csimp] theorem blocks_eq : @ReverseView.blocks = @blocks := rfl
+@[csimp] theorem count_eq : @ReverseView.count = @count := rfl
+@[csimp] theorem ahead_eq : @ReverseView.ahead = @ahead := rfl
+@[csimp] theorem val_eq : @Slice.val = @val := rfl
+@[csimp] theorem view_eq : @Slice.view = @view := rfl
+
+attribute [implemented_by makeView] ReverseView.mk
+attribute [implemented_by viewOf] instReverseView
+attribute [implemented_by make] Slice.mk
+
+@[instance_reducible]
+unsafe def decEq [DecidableEq α] : DecidableEq (Slice α) := fun a b =>
+  if valOf a = valOf b then .isTrue lcProof else .isFalse lcProof
+attribute [implemented_by decEq] instDecidableEqSlice
+
+/-- A slice given by the index that a push extends. -/
+unsafe def fromIndex (ts : Skew.Blocks α) (n : Nat) : Slice α :=
+  let val : Thunk (List α) := ⟨fun _ => (Skew.unpack ts).reverse⟩
+  unsafeCast (Owned.mk val ⟨.pure ts, n, ⟨fun _ => Skew.build val.get⟩⟩)
+
+/-- A slice given by the index of its own elements. -/
+unsafe def rest (ts : Skew.Blocks α) (n : Nat) : Slice α :=
+  let val : Thunk (List α) := ⟨fun _ => Skew.unpack ts⟩
+  unsafeCast (Owned.mk val ⟨⟨fun _ => Skew.build val.get.reverse⟩, n, .pure ts⟩)
+
+unsafe def window (xs : List α) (n : Nat) : Slice α :=
+  unsafeCast (Owned.mk (.pure xs)
+    ⟨⟨fun _ => Skew.build xs.reverse⟩, n, ⟨fun _ => Skew.build xs⟩⟩)
+
+unsafe def fromIndexProved (ts : Skew.Blocks α) (n : Nat) {live : List α}
+    (_ : ts = Skew.build live.reverse) (_ : n = live.length) (_ : n < UScalarTy.Usize.size) :
+    Slice α := fromIndex ts n
+
+end Layout
+
 /-- Materialize the forward list only for a consumer that needs it. In
 particular, the proof argument `live` does not compute the new elements. The index and the length
 are evaluated first: stored as computations, they would keep the vector they were computed from,
 and with it every earlier one. -/
+@[implemented_by Layout.fromIndexProved]
 def Slice.fromIndex (ts : Skew.Blocks α) (n : Nat) {live : List α}
     (eq : ts = Skew.build live.reverse) (len : n = live.length)
     (h : n < UScalarTy.Usize.size) : Slice α :=
